@@ -6,11 +6,11 @@ This file should stay short. If a future idea is not likely to be acted on soon,
 
 ## Now
 
-### Global Solar Bounds
+### Solar Bounds Follow-Up Validation
 Reference: `planning/global-solar-bounds.md`
 
-- [ ] Roll out the household's global sunset bound and profile inheritance after deployment approval.
-- [ ] Move the Home Assistant evening scene schedule onto astronomical sunset clamped by the global bounds.
+- [ ] Observe a natural bounded evening transition and the inherited ramps.
+- [ ] Verify MQTT reconnect/session/last-will behavior during a controlled recovery window.
 
 ### Public Release Readiness
 Reference: `planning/pre-release_refinement.md`
