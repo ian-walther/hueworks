@@ -47,6 +47,7 @@ It imports devices from Hue, Caseta, Home Assistant, and Zigbee2MQTT, links them
   - area-centered daily control, active scenes, and recursive light/group controls
 - `/lights`
   - light and group configuration plus direct control
+  - unchecking `Enabled` on a light hides it from the pages and exports; while it belongs to an enabled group, scenes still drive it and it is commanded through that group
   - display name edits
   - link management
   - manual overrides

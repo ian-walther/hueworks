@@ -13,17 +13,19 @@ defmodule Hueworks.Lights.ManualControl do
   a level, sent to a target with a light that is not already on, is applied as a power-on
   through the scene and its levels are dropped.
 
-  Each target light is commanded under its own Area, whatever Area the caller names: a
-  group's members placed in other Areas are planned there and follow their own Area's
-  active scene. Within an Area with an active scene, only the lights the scene covers
-  (`Scenes.Active.scene_light_ids/1`) follow it; a light it does not cover (one that joined
-  the Area after the scene was last saved) takes the no-scene path. A light no scene can
-  drive (`Scenes.Membership`: a disabled light or a linked duplicate) counts with the
-  covered lights there, so it stays in the scene's hands and the scene stores nothing for
-  it. A command is applied to every target light that allows it; it is refused
-  (`:scene_active_manual_adjustment_not_allowed`) only when every target refuses it, and
-  answered `{:invalid_area_id, nil}` only when no target light has an Area. Lights with no
-  Area are otherwise skipped. Nothing is committed for a command that is refused.
+  Each target light is commanded under its own Area, whatever Area the caller names: a group's
+  members placed in other Areas are planned there and follow their own Area's active scene. Within
+  an Area with an active scene, only the lights the scene covers
+  (`Scenes.Active.scene_light_ids/1`) follow it; a light it does not cover (one that joined the
+  Area after the scene was last saved) takes the no-scene path. A disabled light in an enabled
+  group is in use (`Scenes.Membership`), so it is treated like an enabled light: the scene covers
+  it when it holds it, and power sent through the group switches it. A light no scene can drive (a
+  linked duplicate, or a disabled light in no enabled, unlinked group) counts with the covered
+  lights there, so it stays in the scene's hands and the scene stores nothing for it. A command is
+  applied to every target light that allows it; it is refused
+  (`:scene_active_manual_adjustment_not_allowed`) only when every target refuses it, and answered
+  `{:invalid_area_id, nil}` only when no target light has an Area. Lights with no Area are
+  otherwise skipped. Nothing is committed for a command that is refused.
   """
 
   import Ecto.Query, only: [from: 2]
@@ -34,6 +36,7 @@ defmodule Hueworks.Lights.ManualControl do
   alias Hueworks.Repo
   alias Hueworks.Scenes
   alias Hueworks.Scenes.Active, as: ActiveScene
+  alias Hueworks.Scenes.Membership
   alias Hueworks.Schemas.Light
 
   @level_keys [:brightness, :kelvin, :x, :y]
@@ -99,18 +102,22 @@ defmodule Hueworks.Lights.ManualControl do
     |> MapSet.new()
   end
 
-  # Lights in the given Areas that no scene drives (`Scenes.Membership`): disabled lights
-  # and linked duplicates. Within an Area with an active scene they stay in its hands.
+  # Lights in the given Areas that no scene drives (`Scenes.Membership`): linked duplicates,
+  # and lights not in use (disabled and in no enabled, unlinked group). A disabled light in
+  # an enabled group is drivable and is not among them. Within an Area with an active scene
+  # they stay in its hands.
   defp undrivable_light_ids([]), do: []
 
   defp undrivable_light_ids(area_ids) do
-    Repo.all(
-      from(l in Light,
-        where:
-          l.area_id in ^area_ids and (l.enabled == false or not is_nil(l.canonical_light_id)),
-        select: l.id
-      )
+    drivable =
+      from(l in Light, as: :light, where: l.area_id in ^area_ids, select: l.id)
+      |> Membership.where_drivable()
+
+    from(l in Light,
+      where: l.area_id in ^area_ids and l.id not in subquery(drivable),
+      select: l.id
     )
+    |> Repo.all()
   end
 
   defp owned_group_ids(light_ids_by_group, covered) do

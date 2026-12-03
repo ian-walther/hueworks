@@ -43,13 +43,21 @@ defmodule Hueworks.Scenes.Apply do
     end
   end
 
-  # A scene applies only to lights in its own Area that are enabled and are not linked
-  # duplicates. Join rows stay: a light moved back, re-enabled, or unlinked is picked up
-  # again. A light moved to another Area after authoring must not be driven by this scene.
+  # A scene applies only to lights in its own Area that are in use and are not linked
+  # duplicates (`Scenes.Membership`; a disabled light in an enabled group is in use). Join
+  # rows stay: a light moved back, back in use, or unlinked is picked up again. A light
+  # moved to another Area after authoring must not be driven by this scene.
   defp drop_inapplicable_lights(%Scene{} = scene) do
+    in_use =
+      scene.scene_components
+      |> Enum.flat_map(& &1.lights)
+      |> Enum.map(& &1.id)
+      |> Enum.uniq()
+      |> Membership.in_use_light_ids()
+
     components =
       Enum.map(scene.scene_components, fn component ->
-        lights = Enum.filter(component.lights, &Membership.applies?(&1, scene.area_id))
+        lights = Enum.filter(component.lights, &Membership.applies?(&1, scene.area_id, in_use))
         kept = MapSet.new(lights, & &1.id)
 
         %{

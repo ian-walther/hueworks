@@ -1,6 +1,6 @@
 # Bug Hunt Manual Checks
 
-Checks that tests cannot make: a browser, a real bridge or bulb, a release or container. They come from the three fix runs (commits `ccad8db..6c48083`, `ba01d08..349b031`, and `4024117..d53467b`) and the two fixes made singly on 2026-12-02 (BH-SCN-12 and BH-EXE-2), all verified by tests and by reading only. Delete a line when the check has been made. A check that fails becomes a finding in [the findings](01-findings.md).
+Checks that tests cannot make: a browser, a real bridge or bulb, a release or container. They come from the three fix runs (commits `ccad8db..6c48083`, `ba01d08..349b031`, and `4024117..d53467b`) the two fixes made singly on 2026-12-02 (BH-SCN-12 and BH-EXE-2), and the one made on 2026-12-03 (BH-SCN-13), all verified by tests and by reading only. Delete a line when the check has been made. A check that fails becomes a finding in [the findings](01-findings.md).
 
 ## One Thing To Settle First
 
@@ -41,6 +41,7 @@ Checks that tests cannot make: a browser, a real bridge or bulb, a release or co
 
 ## On Real Hardware Or Services
 
+- A room whose bulbs are disabled and whose group is enabled (BH-SCN-13): activating a scene changes the bulbs, and a circadian scene keeps moving them. With the scene active, on and off sent to the group from HomeKit, the Lights and Control pages, and a Pico switch the bulbs, and a brightness change is refused as it was before the hunt. The scene editor shows no "Inactive: disabled" on those bulbs.
 - Commands with every bridge reachable (BH-EXE-2 moved each bridge request out of the executor process): a scene with many lights lands as it did before, a slider drag is no worse, and a Pico press is as quick. The log has no new `executor_retry_exhausted`, `executor_dispatch_rejected`, `executor_dispatch_timeout`, or `executor_enqueue_failed` warnings. A scene that spans two bridges changes both bridges' lights together. The `mix hardware_smoke` scenarios pass.
 - Commands with one bridge unplugged from the network (BH-EXE-2): lights on the other bridges still answer at once from the Lights page, a Pico, and HomeKit, and no page crashes or reloads. The log shows retries and `executor_retry_exhausted` for the unplugged bridge only. Plug the bridge back in: its lights take the next command.
 - Hue: a quiet event stream left over a night shows no growing number of processes linked to its connection (BH-OBS-20). The connection Test still passes for a paired bridge on current firmware (BH-IMPF-2 relies on `ipaddress`, `linkbutton`, or `whitelist` in the full config). The event stream is not cut in a loop while healthy and quiet (the idle limit is 5 minutes; BH-OBS-13), reconnects after a power cut, and reports a removed key. A group's startup power matches the bridge's `any_on` (BH-OBS-17). A third-party lamp with no capabilities block imports with the right color support (BH-IMPF-12).
@@ -56,5 +57,5 @@ Checks that tests cannot make: a browser, a real bridge or bulb, a release or co
 ## In A Release Or Container
 
 - `docker build` from a checkout with files under `priv/credentials/caseta/` leaves the release's `priv/credentials` absent (BH-DOC-4).
-- A restart loop on a failing migration keeps the pre-upgrade snapshot (BH-CFG-2). An interrupted migration leaves `<database>.migrating` beside the database and the next start reuses that run's snapshot; a start after a restore, or with a damaged snapshot, takes a new one (BH-CFG-8). `test/docker_start_test.sh` has not been run since either fix run.
+- A restart loop on a failing migration keeps the pre-upgrade snapshot (BH-CFG-2). An interrupted migration leaves `<database>.migrating` beside the database and the next start reuses that run's snapshot; a start after a restore, or with a damaged snapshot, takes a new one (BH-CFG-8). `test/docker_start_test.sh` was run on 2026-12-03 and passes; it runs the start script against a stub binary and starts no container.
 - New timezone rules now reach an install only through a `tzdata` update in `mix.lock` before a release (BH-BOOT-4). Say so in release notes.

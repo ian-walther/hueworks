@@ -164,6 +164,37 @@ defmodule HueworksWeb.AuditWebBugHuntTest do
                "unmarked: #{inspect(unmarked)}"
     end
 
+    # A disabled light in an enabled group is in use (`Scenes.Membership`): the scene drives
+    # it, so its row carries no mark. Ian's rooms are built this way (2026-12-03).
+    test "a disabled light in an enabled group is not marked inactive", ctx do
+      bridge = Repo.get!(Hueworks.Schemas.Bridge, ctx.disabled.bridge_id)
+
+      group =
+        Repo.insert!(%Hueworks.Schemas.Group{
+          name: "Kitchen Lamps",
+          display_name: "Kitchen Lamps",
+          source: :hue,
+          source_id: "group-#{System.unique_integer([:positive])}",
+          bridge_id: bridge.id,
+          area_id: ctx.kitchen.id,
+          enabled: true,
+          metadata: %{}
+        })
+
+      # A second member the scene does not hold keeps the group from being drawn as one
+      # collapsed row, so the disabled light has a row of its own.
+      newer = insert_light(ctx.kitchen, bridge, "Newer Lamp")
+
+      for light <- [ctx.disabled, newer],
+          do: Repo.insert!(%Hueworks.Schemas.GroupLight{group_id: group.id, light_id: light.id})
+
+      {:ok, _view, html} = live(ctx.conn, "/areas/#{ctx.kitchen.id}/scenes/#{ctx.scene.id}/edit")
+
+      row = member_row_text(html, ctx.disabled.id)
+      assert row =~ "Disabled Lamp"
+      refute row =~ ~r/inactive/i
+    end
+
     # Today "Save scene" answers "Scene saved." and drops the moved light's join row
     # (`Scenes.Components.replace/2` keeps only the scene's Area's lights), while the editor
     # keeps listing the row until the page is reloaded. The moved light is not among the

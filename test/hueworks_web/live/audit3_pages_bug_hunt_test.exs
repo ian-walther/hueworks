@@ -17,12 +17,12 @@ defmodule HueworksWeb.Audit3PagesBugHuntTest do
   alias Hueworks.Scenes.Active, as: ActiveScene
   alias Hueworks.Schemas.{Area, Group, GroupLight, Light}
 
-  # A scene never drives a disabled light or a linked duplicate (`Scenes.Membership`). Within
-  # an Area with an active scene, `ManualControl` counts such a light with the lights the
-  # scene covers, not as a light that joined the Area after the scene was saved. So a group
-  # whose other placed members are covered stays "owned" by the scene: its level controls
-  # are locked on both pages, HomeKit refuses a level for it, and nothing is stored for the
-  # disabled light.
+  # A scene drives the lights of its Area that are in use (`Scenes.Membership`): a disabled
+  # light in an enabled group is one of them (BH-SCN-13), a linked duplicate is not. Within
+  # an Area with an active scene, `ManualControl` counts a light no scene can drive with the
+  # lights the scene covers, not as a light that joined the Area after the scene was saved.
+  # So a group with a disabled member or a linked duplicate stays "owned" by the scene: its
+  # level controls are locked on both pages and HomeKit refuses a level for it.
   describe "BH-SCN-12: a disabled member does not take its group out of the active scene's hands" do
     setup do
       area = Repo.insert!(%Area{name: "Den", metadata: %{}})
@@ -73,8 +73,9 @@ defmodule HueworksWeb.Audit3PagesBugHuntTest do
       State.put(:light, lamp.id, %{power: :on, brightness: 50})
       State.put(:light, disabled.id, %{power: :on, brightness: 50})
 
-      # Controls: the scene applies to the enabled lamp only, and owns that lamp's level.
-      assert ActiveScene.scene_light_ids(scene.id) == [lamp.id]
+      # Controls: the scene applies to both members of the enabled group, and owns the
+      # enabled lamp's level.
+      assert Enum.sort(ActiveScene.scene_light_ids(scene.id)) == Enum.sort([lamp.id, disabled.id])
 
       assert ManualControl.apply_updates(area.id, [lamp.id], %{brightness: 42}) ==
                {:error, :scene_active_manual_adjustment_not_allowed}
@@ -82,7 +83,8 @@ defmodule HueworksWeb.Audit3PagesBugHuntTest do
       {:ok, area: area, lamp: lamp, disabled: disabled, group: group}
     end
 
-    test "a level sent to the group is refused, and the disabled light is left alone", ctx do
+    test "a level sent to the group is refused, and nothing is stored for the disabled light",
+         ctx do
       result =
         ManualControl.apply_updates(ctx.area.id, [ctx.lamp.id, ctx.disabled.id], %{brightness: 42})
 
@@ -123,23 +125,24 @@ defmodule HueworksWeb.Audit3PagesBugHuntTest do
              "HomeKit answered #{inspect(result)} for a group the scene owns"
     end
 
-    # Power to the group goes through the scene for both members. The scene switches the
-    # enabled lamp and applies its own level on the way back on; it drives no disabled
-    # light, so nothing is stored for the disabled one. No member's state stands for the
-    # whole group, so the group card is shown nothing optimistic.
-    test "power sent to the group switches its enabled member through the scene", ctx do
+    # Power to the group goes through the scene for both members: the scene switches them
+    # and applies its own level on the way back on, and the group card is shown what both
+    # were given.
+    test "power sent to the group switches both members through the scene", ctx do
       ids = [ctx.lamp.id, ctx.disabled.id]
 
-      assert ManualControl.apply_power_action(ctx.area.id, ids, :off) == {:ok, %{}}
+      assert ManualControl.apply_power_action(ctx.area.id, ids, :off) == {:ok, %{power: :off}}
       assert DesiredState.get(:light, ctx.lamp.id) == %{power: :off}
-      assert DesiredState.get(:light, ctx.disabled.id) == nil
+      assert DesiredState.get(:light, ctx.disabled.id) == %{power: :off}
 
-      assert ManualControl.apply_power_action(ctx.area.id, ids, :on) == {:ok, %{}}
+      assert ManualControl.apply_power_action(ctx.area.id, ids, :on) ==
+               {:ok, %{power: :on, brightness: 50}}
+
       assert DesiredState.get(:light, ctx.lamp.id) == %{power: :on, brightness: 50}
-      assert DesiredState.get(:light, ctx.disabled.id) == nil
+      assert DesiredState.get(:light, ctx.disabled.id) == %{power: :on, brightness: 50}
 
       assert ActiveScenes.get_for_area(ctx.area.id).power_overrides ==
-               %{to_string(ctx.lamp.id) => "on"}
+               %{to_string(ctx.lamp.id) => "on", to_string(ctx.disabled.id) => "on"}
     end
 
     test "the disabled light's own card is locked on the Lights page", %{conn: conn} = ctx do

@@ -10,6 +10,7 @@ defmodule HueworksWeb.SceneEditorLive do
   alias Hueworks.Control.TransitionPolicy
   alias Hueworks.Scenes
   alias Hueworks.Scenes.Builder
+  alias Hueworks.Scenes.Membership
   alias Hueworks.Schemas.{Light, Name}
   alias Hueworks.Util
   alias HueworksWeb.SceneBuilderComponent.Component
@@ -321,7 +322,8 @@ defmodule HueworksWeb.SceneEditorLive do
 
   # The scene's rows name lights by ID. A light the scene no longer applies to keeps its row
   # but is marked inactive with the reason, by the same three conditions the run-time filter
-  # uses (in the scene's Area, enabled, not a linked duplicate); a light moved to another
+  # uses (`Scenes.Membership`: in the scene's Area, in use, not a linked duplicate); a
+  # disabled light in an enabled group is in use and is not marked. A light moved to another
   # Area is looked up so its row still shows its name.
   defp assign_scene_membership(socket) do
     area_light_ids = MapSet.new(socket.assigns.scene_area_lights, & &1.id)
@@ -334,11 +336,12 @@ defmodule HueworksWeb.SceneEditorLive do
         else: Repo.all(from(l in Light, where: l.id in ^outside_ids))
 
     lights = Map.new(socket.assigns.scene_area_lights ++ outside_lights, &{&1.id, &1})
+    in_use = Membership.in_use_light_ids(member_ids)
 
     inactive =
       member_ids
       |> Enum.flat_map(fn light_id ->
-        case inactive_reason(Map.get(lights, light_id), socket.assigns.area_id) do
+        case inactive_reason(Map.get(lights, light_id), socket.assigns.area_id, in_use) do
           nil -> []
           reason -> [{light_id, reason}]
         end
@@ -352,17 +355,23 @@ defmodule HueworksWeb.SceneEditorLive do
     components |> Enum.flat_map(&Map.get(&1, :light_ids, [])) |> Enum.uniq()
   end
 
-  defp inactive_reason(nil, _area_id), do: "no longer exists"
+  defp inactive_reason(nil, _area_id, _in_use), do: "no longer exists"
 
-  defp inactive_reason(%{area_id: area_id}, area_id_now) when area_id != area_id_now,
+  defp inactive_reason(%{area_id: area_id}, area_id_now, _in_use) when area_id != area_id_now,
     do: "moved to another Area"
 
-  defp inactive_reason(%{enabled: false}, _area_id), do: "disabled"
+  # A disabled light that is in use (in an enabled group) is driven and is not marked; one
+  # that is also a linked duplicate keeps "disabled", as before.
+  defp inactive_reason(%{enabled: false} = light, _area_id, in_use) do
+    if is_nil(light.canonical_light_id) and MapSet.member?(in_use, light.id),
+      do: nil,
+      else: "disabled"
+  end
 
-  defp inactive_reason(%{canonical_light_id: id}, _area_id) when not is_nil(id),
+  defp inactive_reason(%{canonical_light_id: id}, _area_id, _in_use) when not is_nil(id),
     do: "linked as a duplicate"
 
-  defp inactive_reason(_light, _area_id), do: nil
+  defp inactive_reason(_light, _area_id, _in_use), do: nil
 
   # A save keeps only the lights in the scene's Area (`Scenes.Components.replace/2`), so the
   # lights it dropped are the ones the editor submitted and the saved scene does not hold:

@@ -7,6 +7,7 @@ defmodule Hueworks.Scenes.Active do
   alias Hueworks.Control.DesiredState
   alias Hueworks.Repo
   alias Hueworks.Scenes
+  alias Hueworks.Scenes.Membership
   alias Hueworks.Scenes.PowerPolicy
   alias Hueworks.Schemas.{ActiveScene, Light, Scene, SceneComponent, SceneComponentLight}
 
@@ -179,7 +180,8 @@ defmodule Hueworks.Scenes.Active do
 
   @doc """
   The lights an active scene covers: those with a `scene_component_lights` row in the
-  scene that the scene applies to (in its Area, enabled, not a linked duplicate). A light
+  scene that the scene applies to (`Scenes.Membership`: in its Area, in use, not a linked
+  duplicate; a disabled light in an enabled group is in use). A light
   with a row the scene does not apply to is not covered.
   """
   def scene_light_ids(scene_id) do
@@ -198,7 +200,8 @@ defmodule Hueworks.Scenes.Active do
   end
 
   # A scene's component lights that it applies to: the same lights
-  # `Scenes.Membership.applies?/2` keeps. The first binding is the component light.
+  # `Scenes.Membership.applies?/3` keeps (in the scene's Area, in use, not a linked
+  # duplicate). The first binding is the component light.
   defp applied_scene_lights(scene_id) do
     from(scl in SceneComponentLight,
       join: sc in SceneComponent,
@@ -206,10 +209,12 @@ defmodule Hueworks.Scenes.Active do
       join: s in Scene,
       on: s.id == sc.scene_id,
       join: l in Light,
+      as: :light,
       on: l.id == scl.light_id,
       where: sc.scene_id == ^scene_id,
-      where: l.area_id == s.area_id and l.enabled == true and is_nil(l.canonical_light_id)
+      where: l.area_id == s.area_id
     )
+    |> Membership.where_drivable()
   end
 
   defp scene_ids_for_light_state(light_state_id) do

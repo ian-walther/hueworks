@@ -549,8 +549,9 @@ defmodule HueworksWeb.SceneBuilderComponent do
     """
   end
 
-  # A row whose light the scene no longer applies to (disabled, linked as a duplicate, or
-  # moved to another Area) is marked inactive with the reason, so it can be replaced.
+  # A row whose light the scene no longer applies to (disabled and in no enabled group, linked
+  # as a duplicate, or moved to another Area) is marked inactive with the reason, so it can be
+  # replaced.
   defp light_row(assigns) do
     assigns =
       assigns
