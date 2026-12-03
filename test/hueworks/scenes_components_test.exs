@@ -84,6 +84,83 @@ defmodule Hueworks.ScenesComponentsTest do
              ])
   end
 
+  test "replace_scene_components refuses a Follow Presence light with no input and keeps the old rows" do
+    area = insert_area()
+    bridge = insert_bridge()
+    light = insert_light(area, bridge, %{name: "Lamp"})
+    {:ok, state} = Scenes.create_manual_light_state("Soft")
+    {:ok, scene} = Scenes.create_scene(%{name: "Chill", area_id: area.id})
+
+    component = %{name: "Component 1", light_ids: [light.id], light_state_id: to_string(state.id)}
+    {:ok, _} = Scenes.replace_scene_components(scene, [component])
+
+    light_id = light.id
+
+    assert {:error, {:presence_input_required, ^light_id}} =
+             Scenes.replace_scene_components(scene, [
+               Map.put(component, :light_defaults, %{light.id => :follow_presence})
+             ])
+
+    assert [%SceneComponentLight{light_id: ^light_id, default_power: :default_on}] =
+             Repo.all(SceneComponentLight)
+  end
+
+  test "replace_scene_components answers a deleted light or Presence Input as a stale reference" do
+    area = insert_area()
+    bridge = insert_bridge()
+    light = insert_light(area, bridge, %{name: "Lamp"})
+    gone = insert_light(area, bridge, %{name: "Gone"})
+    {:ok, state} = Scenes.create_manual_light_state("Soft")
+    {:ok, scene} = Scenes.create_scene(%{name: "Chill", area_id: area.id})
+    {:ok, input} = Hueworks.PresenceInputs.create_input(area.id, %{name: "Motion"})
+    Repo.delete!(gone)
+    Repo.delete!(input)
+
+    component = %{name: "Component 1", light_ids: [light.id], light_state_id: to_string(state.id)}
+
+    assert {:error, :stale_reference} =
+             Scenes.replace_scene_components(scene, [
+               %{component | light_ids: [light.id, gone.id]}
+             ])
+
+    assert {:error, :stale_reference} =
+             Scenes.replace_scene_components(scene, [
+               component
+               |> Map.put(:light_defaults, %{light.id => :follow_presence})
+               |> Map.put(:light_presence_inputs, %{light.id => input.id})
+             ])
+
+    assert Repo.all(SceneComponent) == []
+  end
+
+  test "a manual state switched to color is refused naming the scenes that use it on lights without color" do
+    area = insert_area()
+    bridge = insert_bridge()
+    plain = insert_light(area, bridge, %{name: "Plain", supports_color: false})
+    color = insert_light(area, bridge, %{name: "Color", supports_color: true})
+    {:ok, warm} = Scenes.create_manual_light_state("Warm", %{"temperature" => "3000"})
+    {:ok, soft} = Scenes.create_manual_light_state("Soft", %{"temperature" => "2700"})
+
+    for {name, light, state} <- [{"Cook", plain, warm}, {"Read", color, soft}] do
+      {:ok, scene} = Scenes.create_scene(%{name: name, area_id: area.id})
+
+      {:ok, _} =
+        Scenes.replace_scene_components(scene, [
+          %{name: "C", light_ids: [light.id], light_state_id: to_string(state.id)}
+        ])
+    end
+
+    color_config = %{"mode" => "color", "hue" => "240", "saturation" => "100"}
+
+    assert {:error, changeset} = Scenes.update_light_state(warm.id, %{config: color_config})
+
+    assert {"is a color state, and these scenes use it on lights without color: Cook", _} =
+             changeset.errors[:config]
+
+    assert {:ok, %LightState{}} = Scenes.update_light_state(soft.id, %{config: color_config})
+    assert {:ok, %LightState{}} = Scenes.update_light_state(warm.id, %{name: "Warmer"})
+  end
+
   test "replace_scene_components persists embedded manual light state configs" do
     area = insert_area()
     bridge = insert_bridge()

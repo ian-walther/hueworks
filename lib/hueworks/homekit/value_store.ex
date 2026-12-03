@@ -22,6 +22,8 @@ defmodule Hueworks.HomeKit.ValueStore do
   alias Hueworks.HomeKit
   alias Hueworks.Kelvin
   alias Hueworks.HomeKit.{Entities, Status, ValueCache, Writer}
+  alias Hueworks.Lights
+  alias Hueworks.Lights.ManualControl
   alias Hueworks.Schemas.Scene
 
   @entity_characteristics [:on, :brightness, :hue, :saturation, :color_temperature]
@@ -181,7 +183,7 @@ defmodule Hueworks.HomeKit.ValueStore do
   defp put_entity_value(kind, id, characteristic, value) do
     with {:ok, target} <- resolve_target(kind, id),
          {:ok, normalized} <- normalize(characteristic, value),
-         :ok <- ensure_writable(target, characteristic) do
+         :ok <- ensure_writable(target, characteristic, normalized) do
       generation = ValueCache.put(kind, id, characteristic, normalized)
       supersede_other_color_mode(kind, id, characteristic, generation)
       Writer.submit(target, characteristic, normalized, generation)
@@ -189,9 +191,13 @@ defmodule Hueworks.HomeKit.ValueStore do
     end
   end
 
+  # Each target light is commanded under its own Area, so a group with no Area of its own
+  # is written through its placed members. A target none of whose lights has an Area (a
+  # light with no Area, or a group whose members have none) cannot be written.
   defp resolve_target(kind, id) when is_integer(id) do
-    with %{area_id: area_id} = entity when is_integer(area_id) <- Entities.fetch_entity(kind, id),
-         light_ids when light_ids != [] <- target_light_ids(kind, entity) do
+    with %{} = entity <- Entities.fetch_entity(kind, id),
+         light_ids when light_ids != [] <- target_light_ids(kind, entity),
+         true <- any_placed?(light_ids) do
       # The effective range (calibrated over reported, extended where configured) is the
       # same one the web UI, API, and Home Assistant export use.
       {min_kelvin, max_kelvin} = Kelvin.derive_range(entity)
@@ -200,7 +206,7 @@ defmodule Hueworks.HomeKit.ValueStore do
        %{
          kind: kind,
          id: id,
-         area_id: area_id,
+         area_id: entity.area_id,
          light_ids: light_ids,
          min_kelvin: min_kelvin,
          max_kelvin: max_kelvin
@@ -224,6 +230,13 @@ defmodule Hueworks.HomeKit.ValueStore do
 
   defp supersede_other_color_mode(_kind, _id, _characteristic, _generation), do: :ok
 
+  defp any_placed?(light_ids) do
+    light_ids
+    |> Lights.area_ids_by_light()
+    |> Map.values()
+    |> Enum.any?(&is_integer/1)
+  end
+
   defp target_light_ids(:light, light), do: [light.id]
   defp target_light_ids(:group, group), do: Groups.member_light_ids(group.id)
 
@@ -241,20 +254,30 @@ defmodule Hueworks.HomeKit.ValueStore do
 
   defp normalize(_characteristic, _value), do: {:error, Status.invalid_value()}
 
-  # Brightness and color belong to the active scene while one owns the area, matching the
-  # web UI, which refuses manual adjustment in that state. HomeKit is told the
-  # characteristic cannot be written; the Home app reverts the control. Exposure is never
-  # changed dynamically (see docs/homekit-internals.md, "Why exposure is static").
-  defp ensure_writable(%{area_id: area_id}, characteristic)
+  # Brightness and color of a light belong to its own Area's active scene when that scene
+  # covers the light (`ManualControl.scene_owned?/1`: every placed target light is covered),
+  # as on the web pages and in `ManualControl`. A target with a light the scene does not
+  # cover is accepted, and `ManualControl` applies the level to the lights that take it.
+  # For a target the scenes own, HomeKit is told the characteristic cannot be written; the
+  # Home app reverts the control. Exposure is never changed dynamically (see
+  # docs/homekit-internals.md, "Why exposure is static").
+  #
+  # Brightness is also a power request: 0 is an off, and a value above 0 sent to a target
+  # with a light that is not on is an on, which the scene applies at its own level.
+  defp ensure_writable(target, characteristic, value)
        when characteristic in @level_characteristics do
-    if ActiveScenes.get_for_area(area_id) do
-      {:error, Status.read_only()}
-    else
-      :ok
+    cond do
+      not ManualControl.scene_owned?(target.light_ids) -> :ok
+      characteristic == :brightness and value == 0 -> :ok
+      characteristic == :brightness and wakes_a_light?(target) -> :ok
+      true -> {:error, Status.read_only()}
     end
   end
 
-  defp ensure_writable(_target, _characteristic), do: :ok
+  defp ensure_writable(_target, _characteristic, _value), do: :ok
+
+  defp wakes_a_light?(%{light_ids: light_ids}),
+    do: not Enum.all?(light_ids, &ManualControl.already_on?/1)
 
   defp put_scene_value(scene_id, value) when is_integer(scene_id) do
     case Entities.fetch_scene(scene_id) do

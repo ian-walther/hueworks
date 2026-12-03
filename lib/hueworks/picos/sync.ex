@@ -1,6 +1,7 @@
 defmodule Hueworks.Picos.Sync do
   @moduledoc false
 
+  alias Hueworks.DomainEvents
   alias Hueworks.Import.Fetch.Caseta
   alias Hueworks.Picos.Devices
   alias Hueworks.Picos.Sync.Persistence
@@ -26,9 +27,14 @@ defmodule Hueworks.Picos.Sync do
       |> Snapshot.pico_buttons()
       |> Snapshot.group_buttons_by_device()
 
-    Repo.transaction(fn ->
-      Persistence.sync_devices(bridge, grouped_buttons, area_by_area_id)
-    end)
+    committed =
+      Repo.transaction(fn ->
+        Persistence.sync_devices(bridge, grouped_buttons, area_by_area_id)
+      end)
+
+    # Announced after the commit, so the bridge's stream reloads its Pico index and
+    # subscribes the buttons this sync added.
+    with {:ok, _result} <- committed, do: DomainEvents.bridge_import_applied(bridge.id)
 
     {:ok, Devices.list_for_bridge(bridge.id)}
   end

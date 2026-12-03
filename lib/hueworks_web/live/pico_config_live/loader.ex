@@ -30,6 +30,22 @@ defmodule HueworksWeb.PicoConfigLive.Loader do
     |> reload_from_devices(devices, selected_id)
   end
 
+  # The Pico the page was showing is gone (a sync, "Delete entities", or "Delete bridge" in
+  # another tab): say so and fall back to the Pico list. Every writer answers
+  # `{:error, :device_not_found}` for this, and the page handles it here.
+  def device_not_found(socket) do
+    socket
+    |> assign(
+      save_status: nil,
+      save_error: nil,
+      learning_binding: nil,
+      editing_display_name: false
+    )
+    |> Phoenix.LiveView.clear_flash(:info)
+    |> Phoenix.LiveView.put_flash(:error, "This Pico no longer exists.")
+    |> Phoenix.LiveView.push_patch(to: "/config/bridges/#{socket.assigns.bridge.id}/picos")
+  end
+
   def reload_from_devices(socket, devices, selected_id) do
     selected = Enum.find(devices, &(&1.id == selected_id))
 
@@ -54,8 +70,16 @@ defmodule HueworksWeb.PicoConfigLive.Loader do
         socket.assigns[:selected_control_group_id]
       )
 
+    # Armed "Assign by press" belongs to the Pico it was armed on; reaching another Pico (by a
+    # link, or the list) drops it. A reload after a save on the same Pico keeps it.
+    learning_binding =
+      if pico_id(socket.assigns[:selected_pico]) == pico_id(selected),
+        do: socket.assigns[:learning_binding],
+        else: nil
+
     socket =
       assign(socket,
+        learning_binding: learning_binding,
         pico_devices: devices,
         detect_pico_mode:
           if(socket.assigns.live_action == :index,
@@ -88,6 +112,9 @@ defmodule HueworksWeb.PicoConfigLive.Loader do
 
     ControlGroupEditor.load_selected(socket)
   end
+
+  defp pico_id(%{id: id}), do: id
+  defp pico_id(_device), do: nil
 
   def normalize_selected_pico_id(devices, selected_id) when is_integer(selected_id) do
     if Enum.any?(devices, &(&1.id == selected_id)) do

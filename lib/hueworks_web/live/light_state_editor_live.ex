@@ -195,7 +195,7 @@ defmodule HueworksWeb.LightStateEditorLive do
         end
 
       {:error, %Ecto.Changeset{} = changeset} ->
-        {:error, Util.format_changeset_error(changeset)}
+        {:error, refused_message(changeset)}
 
       {:error, _reason} ->
         {:error, "Unable to save light state."}
@@ -227,11 +227,50 @@ defmodule HueworksWeb.LightStateEditorLive do
         end
 
       {:error, %Ecto.Changeset{} = changeset} ->
-        {:error, Util.format_changeset_error(changeset)}
+        {:error, refused_message(changeset)}
 
       {:error, _reason} ->
         {:error, "Unable to save light state."}
     end
+  end
+
+  # One plain sentence per refusal, naming the field and the reason. The circadian
+  # settings are nested in `config`, so their errors are walked down to the field.
+  defp refused_message(changeset) do
+    sentences =
+      changeset
+      |> Ecto.Changeset.traverse_errors(&interpolate_error/1)
+      |> error_sentences()
+
+    "Light state not saved: #{Enum.join(sentences, "; ")}."
+  end
+
+  defp error_sentences(errors) when is_map(errors) do
+    Enum.flat_map(errors, fn
+      {_field, nested} when is_map(nested) ->
+        error_sentences(nested)
+
+      {field, messages} when is_list(messages) ->
+        Enum.flat_map(messages, fn
+          nested when is_map(nested) -> error_sentences(nested)
+          message -> [error_sentence(field, message)]
+        end)
+    end)
+  end
+
+  defp error_sentence(:name, "has already been taken"),
+    do: "name is already used by another light state"
+
+  defp error_sentence(field, message),
+    do: "#{field |> Atom.to_string() |> String.replace("_", " ")} #{message}"
+
+  defp interpolate_error({message, opts}) do
+    Regex.replace(~r"%{(\w+)}", message, fn placeholder, key ->
+      case Enum.find(opts, fn {opt_key, _value} -> Atom.to_string(opt_key) == key end) do
+        {_opt_key, value} -> to_string(value)
+        nil -> placeholder
+      end
+    end)
   end
 
   defp assign_new_state(socket, type) do

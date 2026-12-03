@@ -3,6 +3,8 @@ defmodule Hueworks.Control.Bootstrap.Z2M do
 
   import Ecto.Query, only: [from: 2]
 
+  require Logger
+
   alias Hueworks.Control.Bootstrap.Observations
   alias Hueworks.Control.GroupState
   alias Hueworks.Control.State
@@ -67,7 +69,7 @@ defmodule Hueworks.Control.Bootstrap.Z2M do
           result =
             collect_updates(
               observations,
-              String.split(config.base_topic, "/", trim: true),
+              Z2MTopology.base_levels(config.base_topic),
               MapSet.new(Enum.map(entities, & &1.source_id))
             )
 
@@ -81,7 +83,10 @@ defmodule Hueworks.Control.Bootstrap.Z2M do
   end
 
   defp start_connection(start_opts, supervisor) do
-    case supervisor_module().start_child(supervisor, start_opts) do
+    case supervisor_module().start_child(
+           supervisor,
+           Hueworks.Mqtt.ConnectionSupervisor.temporary(start_opts)
+         ) do
       {:ok, pid} -> {:ok, pid}
       {:error, {:already_started, pid}} -> {:ok, pid}
       {:error, reason} -> {:error, reason}
@@ -145,14 +150,13 @@ defmodule Hueworks.Control.Bootstrap.Z2M do
       remaining = max(0, deadline - System.monotonic_time(:millisecond))
 
       if remaining == 0 do
-        {:error, :state_timeout}
+        collect_window_closed(pending)
       else
         receive do
           {:z2m_bootstrap_msg, topic_levels, payload} ->
             with entity_source_id when is_binary(entity_source_id) <-
                    Z2MTopology.entity_from_topic(topic_levels, base_levels),
-                 {:ok, decoded} <- Jason.decode(IO.iodata_to_binary(payload)),
-                 true <- is_map(decoded) do
+                 {:ok, decoded} <- Z2MTopology.decode_state_payload(payload) do
               applied? = apply_entity_state(entity_source_id, decoded, indexes)
 
               do_collect(
@@ -166,10 +170,21 @@ defmodule Hueworks.Control.Bootstrap.Z2M do
             end
         after
           remaining ->
-            {:error, :state_timeout}
+            collect_window_closed(pending)
         end
       end
     end
+  end
+
+  # A device that does not answer (switched off at the wall, out of range) leaves its
+  # state unhydrated; it is not a refresh failure. Only connect, subscribe, and publish
+  # failures fail the refresh.
+  defp collect_window_closed(pending) do
+    Logger.info(
+      "Z2M bootstrap collect window closed with #{MapSet.size(pending)} entities unanswered"
+    )
+
+    :ok
   end
 
   defp apply_entity_state(entity_source_id, payload, indexes) do

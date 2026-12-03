@@ -45,7 +45,7 @@ defmodule Hueworks.HomeKit.ValueCache do
   def get(kind, id, characteristic) do
     key = {kind, id, characteristic}
 
-    case :ets.lookup(@table, key) do
+    case lookup(@table, key) do
       [{^key, value, written_at_ms, _generation}] ->
         if now_ms() - written_at_ms <= ttl_ms() do
           {:ok, value}
@@ -118,4 +118,10 @@ defmodule Hueworks.HomeKit.ValueCache do
   defp ttl_ms, do: Application.get_env(:hueworks, :homekit_value_cache_ttl_ms, @default_ttl_ms)
 
   defp now_ms, do: System.monotonic_time(:millisecond)
+
+  # The tables exist only while the owning process is alive; a reader that runs while it is
+  # down or restarting gets a miss instead of an `ArgumentError`.
+  defp lookup(table, key) do
+    if :ets.whereis(table) == :undefined, do: [], else: :ets.lookup(table, key)
+  end
 end

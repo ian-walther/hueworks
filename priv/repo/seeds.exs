@@ -11,10 +11,8 @@ case Hueworks.BridgeSeeds.seed_from_file() do
   {:error, {:invalid_bridge_entry, index, reason}} ->
     Mix.raise("Invalid bridge entry at index #{index}: #{inspect(reason)}")
 
-  {:error, {:invalid_bridge, attrs, changeset}} ->
-    Mix.raise(
-      "Invalid bridge seed #{inspect(attrs)}: #{inspect(Ecto.Changeset.traverse_errors(changeset, fn {msg, _opts} -> msg end))}"
-    )
+  {:error, {:invalid_bridge, entry, errors}} ->
+    Mix.raise("Invalid bridge seed #{inspect(entry)}: #{inspect(errors)}")
 
   {:error, reason} ->
     Mix.raise("Failed to seed bridges: #{inspect(reason)}")

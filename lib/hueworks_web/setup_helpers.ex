@@ -17,7 +17,7 @@ defmodule HueworksWeb.SetupHelpers do
     "#{count} #{label}"
   end
 
-  def operation_error(%Ecto.Changeset{}), do: "the requested values were not valid"
+  def operation_error(%Ecto.Changeset{} = changeset), do: Hueworks.Util.format_reason(changeset)
   def operation_error(reason) when is_binary(reason), do: reason
 
   def operation_error(reason) when is_atom(reason),

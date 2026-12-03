@@ -1,10 +1,20 @@
 defmodule Hueworks.Import.Normalize.Caseta do
   @moduledoc false
 
+  alias Hueworks.Control.CasetaPayload
   alias Hueworks.Import.Normalize
 
+  # Fans and window coverings are not lights: a scene would drive a fan's speed or open
+  # and close a shade. They are left out before Areas are built, so a room holding only
+  # such zones gets no Area, and listed as skipped.
+  @not_light_types ["Fan", "Shade", "Blind", "Drape"]
+
   def normalize(bridge, raw, _opts \\ %{}) do
-    lights_raw = Normalize.fetch(raw, :lights) |> Normalize.normalize_list()
+    {skipped_raw, lights_raw} =
+      raw
+      |> Normalize.fetch(:lights)
+      |> Normalize.normalize_list()
+      |> Enum.split_with(&not_a_light?/1)
 
     {areas, area_map} = build_caseta_areas(lights_raw)
 
@@ -45,19 +55,28 @@ defmodule Hueworks.Import.Normalize.Caseta do
       group_lights: []
     }
 
-    Normalize.base_normalized(bridge, areas, [], lights, memberships)
+    Normalize.base_normalized(bridge, areas, [], lights, memberships, skipped(skipped_raw))
   end
 
+  defp not_a_light?(light) do
+    type = to_string(Normalize.fetch(light, :type) || "")
+    Enum.any?(@not_light_types, &String.contains?(type, &1))
+  end
+
+  defp skipped(lights_raw) do
+    Enum.map(lights_raw, fn light ->
+      %{
+        source_id: Normalize.normalize_source_id(Normalize.fetch(light, :zone_id)),
+        name: Normalize.fetch(light, :name) || "Caseta device",
+        reason: "Fan and window-covering controls are not lights, so they are not imported."
+      }
+    end)
+  end
+
+  # A zone dims unless its type names a switch: the rule the encoder sends levels by.
   defp normalize_caseta_capabilities(light) do
-    type = Normalize.fetch(light, :type) || ""
-
-    brightness =
-      String.contains?(type, "Dimmer") or
-        String.contains?(type, "Fan") or
-        String.contains?(type, "Speed")
-
     %{
-      brightness: brightness,
+      brightness: light |> Normalize.fetch(:type) |> CasetaPayload.dimmable_type?(),
       color: false,
       color_temp: false,
       reported_kelvin_min: nil,

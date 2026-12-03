@@ -24,8 +24,17 @@ defmodule Hueworks.Import.SpaceMappings do
              identity_by_source_id
            ) do
       :ok = apply_explicit_space_mappings(persisted_spaces, plan)
-      {:ok, ExternalSpaces.mapping_ids_for_bridge(bridge)}
+      {:ok, placement_ids(bridge)}
     end
+  end
+
+  # What each source space gives an entity with no explicit destination: its mapped Area's
+  # ID, or `:ignored` for a space the operator ignored.
+  defp placement_ids(bridge) do
+    bridge
+    |> ExternalSpaces.ignored_identities_for_bridge()
+    |> Map.new(&{&1, :ignored})
+    |> Map.merge(ExternalSpaces.mapping_ids_for_bridge(bridge))
   end
 
   def identity(space, fallback_type \\ nil)
@@ -63,6 +72,7 @@ defmodule Hueworks.Import.SpaceMappings do
 
     if is_integer(bridge_id) do
       mappings = ExternalSpaces.mapping_ids_for_bridge(bridge_id)
+      ignored = ExternalSpaces.ignored_identities_for_bridge(bridge_id)
 
       plan =
         normalized
@@ -80,7 +90,15 @@ defmodule Hueworks.Import.SpaceMappings do
               })
 
             _ ->
-              acc
+              if MapSet.member?(ignored, identity) do
+                ReviewPlan.put_area(acc, source_id, %{
+                  "action" => "skip",
+                  "target_area_id" => nil,
+                  "ignored" => true
+                })
+              else
+                acc
+              end
           end
         end)
 
@@ -245,13 +263,23 @@ defmodule Hueworks.Import.SpaceMappings do
     |> then(&Map.get(destination_by_source_id, &1))
   end
 
+  # The first mapped space among the entity's refs places it, except that an entity whose
+  # own space is ignored gives no placement: the more specific choice wins over a broader
+  # space (its Floor) that is mapped.
   defp destination_from_mappings(entry, mapped_space_ids) do
+    own_space_id = entry |> Normalize.fetch(:area_source_id) |> Normalize.normalize_source_id()
+
     entry
     |> Normalize.entity_space_refs()
-    |> Enum.find_value(fn ref ->
+    |> Enum.reduce_while(nil, fn ref, _acc ->
       kind = Normalize.fetch(ref, :kind) |> Normalize.normalize_space_kind()
       external_id = Normalize.fetch(ref, :external_id) |> Normalize.normalize_source_id()
-      Map.get(mapped_space_ids, {kind, external_id})
+
+      case Map.get(mapped_space_ids, {kind, external_id}) do
+        area_id when is_integer(area_id) -> {:halt, area_id}
+        :ignored when external_id == own_space_id -> {:halt, nil}
+        _other -> {:cont, nil}
+      end
     end)
   end
 

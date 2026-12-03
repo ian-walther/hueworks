@@ -15,6 +15,9 @@ defmodule Hueworks.Control.HueBridge do
       nil ->
         {:error, :bridge_not_found}
 
+      %Bridge{enabled: false} ->
+        {:error, :bridge_disabled}
+
       bridge ->
         api_key = Bridge.credentials_struct(bridge).api_key
 

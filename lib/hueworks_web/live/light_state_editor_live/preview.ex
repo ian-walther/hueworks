@@ -76,6 +76,17 @@ defmodule HueworksWeb.LightStateEditorLive.Preview do
   def error_message({:invalid_sun_event_order, _order}),
     do: "Preview unavailable: sunrise and sunset are out of order for this date."
 
+  def error_message({:zero_width_brightness_ramp, _event}),
+    do: "Preview unavailable: set at least one brightness ramp above zero."
+
+  def error_message([{_field, _message} | _] = errors) do
+    errors
+    |> Enum.map_join("; ", fn {field, message} ->
+      "#{field |> to_string() |> String.replace("_", " ")} #{message}"
+    end)
+    |> then(&"Preview unavailable: #{&1}.")
+  end
+
   def error_message(reason), do: "Preview unavailable: #{inspect(reason)}"
 
   def chart_view_box, do: "0 0 #{@chart_width} #{@chart_height}"

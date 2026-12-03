@@ -51,7 +51,6 @@ defmodule Hueworks.Control.Z2MPayload do
   def kelvin_to_mired(kelvin, entity) do
     kelvin
     |> then(&Kelvin.map_for_control(entity, &1))
-    |> Util.normalize_kelvin_value()
     |> then(fn value -> round(1_000_000 / value) end)
   end
 

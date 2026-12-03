@@ -7,6 +7,7 @@ defmodule Hueworks.Api.Control do
   alias Hueworks.ControlTargets
   alias Hueworks.Groups
   alias Hueworks.Kelvin
+  alias Hueworks.Lights
   alias Hueworks.Lights.ManualControl
   alias Hueworks.Repo
   alias Hueworks.Scenes
@@ -17,12 +18,13 @@ defmodule Hueworks.Api.Control do
   def control_entity(kind, id, command) when kind in [:light, :group] and is_integer(id) do
     with {:ok, target} <- fetch_target(kind, id),
          {:ok, control} <- normalize_control(target.entity, command),
+         applied_intent = applied_intent(target, control),
          {:ok, _result} <- dispatch(target, control) do
       {:ok,
        %{
          operation: "#{kind}_control",
          target: %{kind: Atom.to_string(kind), id: id},
-         accepted_intent: control.accepted_intent,
+         accepted_intent: applied_intent,
          trace_id: target.trace.trace_id,
          plan: plan_summary(target.trace.trace_id)
        }}
@@ -127,26 +129,39 @@ defmodule Hueworks.Api.Control do
     end
   end
 
+  # A group is commanded through its members, each under its own Area, so the group's own
+  # Area may be unset. One none of whose members has an Area is not controllable.
   defp fetch_target(:group, group_id) do
     case ControlTargets.fetch_entity(:group, group_id) do
-      %Group{enabled: true, area_id: area_id} = group when is_integer(area_id) ->
+      %Group{enabled: true} = group ->
         case Groups.member_light_ids(group.id) do
           [] ->
             {:error, :no_members}
 
           light_ids ->
-            {:ok,
-             %{
-               entity: group,
-               area_id: area_id,
-               light_ids: light_ids,
-               trace: trace("api.group_control", area_id)
-             }}
+            if any_placed?(light_ids) do
+              {:ok,
+               %{
+                 entity: group,
+                 area_id: group.area_id,
+                 light_ids: light_ids,
+                 trace: trace("api.group_control", group.area_id)
+               }}
+            else
+              {:error, :not_found}
+            end
         end
 
       _ ->
         {:error, :not_found}
     end
+  end
+
+  defp any_placed?(light_ids) do
+    light_ids
+    |> Lights.area_ids_by_light()
+    |> Map.values()
+    |> Enum.any?(&is_integer/1)
   end
 
   defp normalize_control(entity, command) when is_map(command) do
@@ -221,6 +236,19 @@ defmodule Hueworks.Api.Control do
   defp normalize_color(%{supports_color: true}, _value), do: {:error, :invalid_control}
   defp normalize_color(_entity, _value), do: {:error, :invalid_control}
 
+  # The reply lists what was applied. A color (sent with `power: :on`) to lights whose own
+  # Areas' active scenes all cover them is applied as a power-on through those scenes and
+  # its color is dropped (a level without power is refused there instead), so only the
+  # power-on is reported. A light a scene does not cover takes the color.
+  defp applied_intent(target, %{kind: :manual, desired: desired} = control) do
+    if Map.get(desired, :power) == :on and map_size(Map.delete(desired, :power)) > 0 and
+         ManualControl.scene_owned?(target.light_ids),
+       do: %{"power" => "on"},
+       else: control.accepted_intent
+  end
+
+  defp applied_intent(_target, control), do: control.accepted_intent
+
   defp dispatch(target, %{kind: :power, power: power}) do
     ManualControl.apply_power_action(target.area_id, target.light_ids, power, trace: target.trace)
   end
@@ -240,7 +268,6 @@ defmodule Hueworks.Api.Control do
       trace_id: "api-#{sequence}",
       source: source,
       area_id: area_id,
-      trace_area_id: area_id,
       scene_id: scene_id,
       trace_scene_id: scene_id,
       started_at_ms: System.monotonic_time(:millisecond)

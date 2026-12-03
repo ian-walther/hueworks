@@ -97,6 +97,8 @@ defmodule Hueworks.Circadian.Config do
     "override_sunset_timing" => true
   }
 
+  @default_brightness_mode @defaults |> Map.fetch!("brightness_mode") |> String.to_atom()
+
   @new_profile_config %{
     "override_sunrise_timing" => false,
     "override_sunset_timing" => false
@@ -231,6 +233,7 @@ defmodule Hueworks.Circadian.Config do
     )
     |> validate_number(:brightness_mode_time_dark, greater_than_or_equal_to: 0)
     |> validate_number(:brightness_mode_time_light, greater_than_or_equal_to: 0)
+    |> validate_brightness_ramps()
     |> validate_min_max_order(:min_brightness, :max_brightness)
     |> validate_min_max_order(:min_color_temp, :max_color_temp)
     |> validate_event_window(:override_sunrise_timing, :min_sunrise_time, :max_sunrise_time)
@@ -475,6 +478,31 @@ defmodule Hueworks.Circadian.Config do
   end
 
   defp parse_integer(_value), do: {:error, :not_integer}
+
+  # The linear and tanh curves ramp across the event; with no ramp on either side
+  # there is nothing to ramp across. Absent fields take their defaults.
+  defp validate_brightness_ramps(changeset) do
+    mode = get_field(changeset, :brightness_mode) || @default_brightness_mode
+    dark = field_or_default(changeset, :brightness_mode_time_dark)
+    light = field_or_default(changeset, :brightness_mode_time_light)
+
+    if mode != :quadratic and dark == 0 and light == 0 do
+      add_error(
+        changeset,
+        :brightness_mode_time_light,
+        "set at least one brightness ramp above zero"
+      )
+    else
+      changeset
+    end
+  end
+
+  defp field_or_default(changeset, field) do
+    case get_field(changeset, field) do
+      nil -> Map.fetch!(@defaults, Atom.to_string(field))
+      value -> value
+    end
+  end
 
   defp validate_min_max_order(changeset, min_field, max_field) do
     min = get_field(changeset, min_field)

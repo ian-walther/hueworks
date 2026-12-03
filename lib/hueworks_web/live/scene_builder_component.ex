@@ -13,6 +13,10 @@ defmodule HueworksWeb.SceneBuilderComponent do
        groups: [],
        presence_inputs: [],
        light_states: [],
+       # Lights the scene's rows name that are outside its Area (for their names), and the
+       # rows the scene no longer applies to, by light ID, with the reason.
+       outside_lights: [],
+       inactive_lights: %{},
        scene_id: nil,
        builder: nil,
        expanded_group_keys: MapSet.new()
@@ -229,6 +233,8 @@ defmodule HueworksWeb.SceneBuilderComponent do
                 node={node}
                 component={component}
                 area_lights={@area_lights}
+                name_lights={@area_lights ++ @outside_lights}
+                inactive_lights={@inactive_lights}
                 area_light_ids={@builder.area_light_ids}
                 presence_inputs={@presence_inputs}
                 expanded_group_keys={@expanded_group_keys}
@@ -242,7 +248,8 @@ defmodule HueworksWeb.SceneBuilderComponent do
               <.light_row
                 component={component}
                 light_id={light_id}
-                area_lights={@area_lights}
+                area_lights={@area_lights ++ @outside_lights}
+                inactive_lights={@inactive_lights}
                 presence_inputs={@presence_inputs}
                 target={@myself}
               />
@@ -516,6 +523,8 @@ defmodule HueworksWeb.SceneBuilderComponent do
           node={child}
           component={@component}
           area_lights={@area_lights}
+          name_lights={@name_lights}
+          inactive_lights={@inactive_lights}
           area_light_ids={@area_light_ids}
           presence_inputs={@presence_inputs}
           expanded_group_keys={@expanded_group_keys}
@@ -529,7 +538,8 @@ defmodule HueworksWeb.SceneBuilderComponent do
             class="hw-group-light"
             component={@component}
             light_id={light_id}
-            area_lights={@area_lights}
+            area_lights={@name_lights}
+            inactive_lights={@inactive_lights}
             presence_inputs={@presence_inputs}
             target={@target}
           />
@@ -539,15 +549,24 @@ defmodule HueworksWeb.SceneBuilderComponent do
     """
   end
 
+  # A row whose light the scene no longer applies to (disabled, linked as a duplicate, or
+  # moved to another Area) is marked inactive with the reason, so it can be replaced.
   defp light_row(assigns) do
     assigns =
       assigns
       |> assign_new(:id, fn -> nil end)
       |> assign_new(:class, fn -> nil end)
+      |> assign_new(:inactive_lights, fn -> %{} end)
+
+    assigns =
+      assign(assigns, :inactive_reason, Map.get(assigns.inactive_lights, assigns.light_id))
 
     ~H"""
     <div id={@id} class={["hw-data-row hw-tile hw-scene-member-row", @class]}>
       <strong><%= light_name(@area_lights, @light_id) %></strong>
+      <span :if={@inactive_reason} class="hw-status-badge hw-status-badge-warning">
+        Inactive: <%= @inactive_reason %>
+      </span>
       <.power_policy_controls
         component={@component}
         target={@target}
@@ -642,7 +661,7 @@ defmodule HueworksWeb.SceneBuilderComponent do
           class="hw-field-select hw-field-select-compact"
           name="default_power"
         >
-          <%= for policy <- power_policy_options(@presence_inputs) do %>
+          <%= for policy <- power_policy_options(@presence_inputs, @policy) do %>
             <option value={to_string(policy)} selected={@policy == policy}>
               <%= PowerPolicy.label(policy) %>
             </option>
@@ -668,6 +687,9 @@ defmodule HueworksWeb.SceneBuilderComponent do
           class="hw-field-select hw-field-select-compact"
           name="presence_input_id"
         >
+          <option :if={is_nil(@presence_input_id)} value="" selected>
+            Select presence input
+          </option>
           <%= for input <- @presence_inputs do %>
             <option value={input.id} selected={input.id == @presence_input_id}>
               <%= presence_input_name(@presence_inputs, input.id) %>
@@ -682,8 +704,12 @@ defmodule HueworksWeb.SceneBuilderComponent do
   defp power_policy_event(:group), do: "set_group_default_power"
   defp power_policy_event(:light), do: "set_light_default_power"
 
-  defp power_policy_options([]), do: Enum.reject(PowerPolicy.values(), &(&1 == :follow_presence))
-  defp power_policy_options(_presence_inputs), do: PowerPolicy.values()
+  # Follow Presence is offered only when the Area has a Presence Input, except for a target
+  # already on it (its input was deleted), which keeps the option so the row reads as it is.
+  defp power_policy_options([], policy) when policy != :follow_presence,
+    do: Enum.reject(PowerPolicy.values(), &(&1 == :follow_presence))
+
+  defp power_policy_options(_presence_inputs, _policy), do: PowerPolicy.values()
 
   defp presence_input_event(:group), do: "set_group_presence_input"
   defp presence_input_event(:light), do: "set_light_presence_input"

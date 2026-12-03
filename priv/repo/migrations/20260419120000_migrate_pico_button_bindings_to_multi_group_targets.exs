@@ -32,7 +32,7 @@ defmodule Hueworks.Repo.Migrations.MigratePicoButtonBindingsToMultiGroupTargets 
         :clear_binding ->
           SQL.query!(
             repo,
-            "UPDATE pico_buttons SET action_type = NULL, action_config = NULL WHERE id = ?",
+            "UPDATE pico_buttons SET action_type = NULL, action_config = '{}' WHERE id = ?",
             [button_id]
           )
 

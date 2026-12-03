@@ -21,7 +21,13 @@ defmodule Hueworks.ConnectionTest.HueTest do
       {:ok,
        %HTTPoison.Response{
          status_code: 200,
-         body: Jason.encode!(%{"name" => "Office Hue", "bridgeid" => "001788FFFE111111"})
+         body:
+           Jason.encode!(%{
+             "name" => "Office Hue",
+             "bridgeid" => "001788FFFE111111",
+             "ipaddress" => "192.168.1.10",
+             "whitelist" => %{"api-key" => %{"name" => "hueworks#test"}}
+           })
        }}
     end
   end

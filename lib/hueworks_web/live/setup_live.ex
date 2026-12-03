@@ -9,15 +9,26 @@ defmodule HueworksWeb.SetupLive do
   alias Hueworks.Onboarding.AreaDesign
   alias Hueworks.Schemas.Bridge
 
-  def mount(params, _session, socket) do
-    socket = load_setup(socket)
+  def mount(_params, _session, socket) do
+    {:ok, load_setup(socket)}
+  end
 
+  # Saving a Home Assistant bridge lands here with a marker that starts the inventory fetch.
+  # Once the fetch starts, the page replaces its own address with `/setup`, so Back from the
+  # Area design page lands on `/setup` and fetches nothing. `push_patch/2` cannot be called
+  # from `mount/3`, which is why the marker is handled here.
+  def handle_params(%{"refresh_ha_inventory" => bridge_id}, _uri, socket) do
     if connected?(socket) do
-      {:ok, maybe_continue_ha_inventory(socket, params)}
+      {:noreply,
+       socket
+       |> continue_ha_inventory(bridge_id)
+       |> push_patch(to: "/setup", replace: true)}
     else
-      {:ok, socket}
+      {:noreply, socket}
     end
   end
+
+  def handle_params(_params, _uri, socket), do: {:noreply, socket}
 
   def handle_event("choose_path", %{"path" => path}, socket) do
     with {:ok, parsed} <- parse_path(path),
@@ -63,20 +74,16 @@ defmodule HueworksWeb.SetupLive do
 
   def handle_async({:refresh_ha_inventory, bridge_id}, {:ok, {:ok, _bridge_import}}, socket) do
     if MapSet.member?(socket.assigns.inventory_refreshing_ids, bridge_id) do
-      bridge = Bridges.get_bridge(bridge_id)
-      _ = AreaDesign.refresh(bridge)
-      destination = Map.get(socket.assigns.inventory_refresh_destinations, bridge_id)
+      case Bridges.get_bridge(bridge_id) do
+        %Bridge{type: :ha} = bridge ->
+          finish_refreshed_inventory(socket, bridge)
 
-      socket =
-        socket
-        |> finish_inventory_refresh(bridge_id)
-        |> load_setup()
-        |> put_notice(:info, "Home Assistant inventory refreshed. No entities were imported.")
-
-      if destination == :area_design do
-        {:noreply, push_navigate(socket, to: "/setup/areas")}
-      else
-        {:noreply, socket}
+        _gone ->
+          {:noreply,
+           socket
+           |> finish_inventory_refresh(bridge_id)
+           |> load_setup()
+           |> put_notice(:error, "Home Assistant bridge not found.")}
       end
     else
       {:noreply, socket}
@@ -100,6 +107,23 @@ defmodule HueworksWeb.SetupLive do
        socket
        |> finish_inventory_refresh(bridge_id)
        |> put_notice(:error, "Home Assistant inventory failed: #{operation_error(reason)}")}
+    else
+      {:noreply, socket}
+    end
+  end
+
+  defp finish_refreshed_inventory(socket, bridge) do
+    _ = AreaDesign.refresh(bridge)
+    destination = Map.get(socket.assigns.inventory_refresh_destinations, bridge.id)
+
+    socket =
+      socket
+      |> finish_inventory_refresh(bridge.id)
+      |> load_setup()
+      |> put_notice(:info, "Home Assistant inventory refreshed. No entities were imported.")
+
+    if destination == :area_design do
+      {:noreply, push_navigate(socket, to: "/setup/areas")}
     else
       {:noreply, socket}
     end
@@ -195,7 +219,7 @@ defmodule HueworksWeb.SetupLive do
   end
 
   defp step(id, title, complete?, href, opts \\ []) do
-    %{id: id, title: title, complete?: complete?, href: href, optional?: opts[:optional] == true}
+    %{id: id, title: title, complete?: complete?, href: href, optional?: opts[:optional?] == true}
   end
 
   defp native_imported?([]), do: false
@@ -218,7 +242,7 @@ defmodule HueworksWeb.SetupLive do
   defp parse_path("direct"), do: {:ok, :direct}
   defp parse_path(_path), do: {:error, :invalid_path}
 
-  defp maybe_continue_ha_inventory(socket, %{"refresh_ha_inventory" => bridge_id}) do
+  defp continue_ha_inventory(socket, bridge_id) do
     with bridge_id when is_integer(bridge_id) <- Util.parse_id(bridge_id),
          %Bridge{type: :ha} = bridge <- Bridges.get_bridge(bridge_id) do
       start_inventory_refresh(socket, bridge, :area_design)
@@ -226,8 +250,6 @@ defmodule HueworksWeb.SetupLive do
       _ -> put_notice(socket, :error, "Home Assistant bridge not found.")
     end
   end
-
-  defp maybe_continue_ha_inventory(socket, _params), do: socket
 
   defp start_inventory_refresh(socket, bridge, destination) do
     socket

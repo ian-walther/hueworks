@@ -61,10 +61,9 @@ defmodule Hueworks.HomeAssistant.Export.Messages do
 
   defdelegate entity_export_mode(entity), to: State
   defdelegate normalize_power_payload(value), to: State
-  defdelegate normalize_export_brightness(value), to: State
-  defdelegate normalize_export_kelvin(value), to: State
   defdelegate normalize_export_xy(color), to: State
   defdelegate area_select_state_payload(area_id, scenes), to: State
+  defdelegate no_scene_option?(label), to: State
   defdelegate setting_state_payload(value), to: State
 
   def discovery_topic(scene_id), do: Topics.discovery_topic(scene_id)

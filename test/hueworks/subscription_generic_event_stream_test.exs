@@ -2,7 +2,7 @@ defmodule Hueworks.Subscription.GenericEventStreamTest do
   use Hueworks.DataCase, async: false
 
   alias Hueworks.Subscription.GenericEventStream
-  alias __MODULE__.{Connection, ReplacementConnection}
+  alias __MODULE__.{Connection, FailingConnection, RefusedConnection, ReplacementConnection}
 
   setup do
     Process.register(self(), :generic_stream_test_listener)
@@ -90,7 +90,8 @@ defmodule Hueworks.Subscription.GenericEventStreamTest do
     assert_receive {:refreshed, ^first_pid, "updated.invalid"}
     refute_receive {:refreshed, ^second_pid, _}
     send(manager, :retry_bootstrap)
-    send(manager, {:restart, first})
+    # A restart message whose token matches no pending timer (a cancelled or replaced one).
+    send(manager, {:restart, first, make_ref()})
     :sys.get_state(manager)
     refute_receive {:connection_attempt, _, _}, 30
     assert map_size(:sys.get_state(manager).monitors) == 2
@@ -107,7 +108,8 @@ defmodule Hueworks.Subscription.GenericEventStreamTest do
     refute Process.alive?(first)
     assert first != second
     assert_single_tracked_connection(manager, id, second)
-    send(manager, {:restart, bridge})
+    # A restart message whose token matches no pending timer (a cancelled or replaced one).
+    send(manager, {:restart, bridge, make_ref()})
     send(manager, :retry_bootstrap)
     assert_single_tracked_connection(manager, id, second)
     refute_receive {:connection_attempt, _, _}, 50
@@ -130,6 +132,53 @@ defmodule Hueworks.Subscription.GenericEventStreamTest do
     assert {:error, :bridge_unavailable} = GenericEventStream.refresh(manager, id)
     Repo.delete!(bridge)
     assert {:error, :bridge_unavailable} = GenericEventStream.refresh(manager, id)
+  end
+
+  @tag capture_log: true
+  test "a connection whose start raises or exits is retried and the manager keeps running" do
+    start_supervised!(%{
+      id: :generic_stream_failing_attempts,
+      start: {Agent, :start_link, [fn -> 0 end, [name: :generic_stream_failing_attempts]]}
+    })
+
+    bridge = bridge("failing.invalid")
+    id = bridge.id
+    manager = manager(FailingConnection)
+    manager_ref = Process.monitor(manager)
+
+    assert_receive {:leftover, raised_helper}, 500
+    assert_receive {:leftover, exited_helper}, 500
+    assert_receive {:connection_attempt, ^id, child}, 500
+    refute_receive {:DOWN, ^manager_ref, :process, ^manager, _reason}, 50
+    assert_single_tracked_connection(manager, id, child)
+    refute Process.alive?(raised_helper)
+    refute Process.alive?(exited_helper)
+  end
+
+  test "consecutive failed starts wait twice as long each time" do
+    bridge = bridge("refused.invalid")
+    id = bridge.id
+
+    start_supervised!(
+      {GenericEventStream,
+       name: :test_refused_stream,
+       bridge_type: :hue,
+       connection_module: RefusedConnection,
+       restart_delay_ms: 10,
+       max_restart_delay_ms: 1_000}
+    )
+
+    attempts =
+      for _ <- 1..5 do
+        assert_receive {:refused_attempt, ^id, at}, 1_000
+        at
+      end
+
+    gaps = attempts |> Enum.chunk_every(2, 1, :discard) |> Enum.map(fn [a, b] -> b - a end)
+
+    for {gap, minimum} <- Enum.zip(gaps, [10, 20, 40, 80]) do
+      assert gap >= minimum, "gaps #{inspect(gaps, charlists: :as_lists)} do not back off"
+    end
   end
 
   defp bridge(host),
@@ -159,6 +208,36 @@ defmodule Hueworks.Subscription.GenericEventStreamTest do
       end
 
       {:ok, pid}
+    end
+  end
+
+  defmodule FailingConnection do
+    def start_link(bridge) do
+      listener = Process.whereis(:generic_stream_test_listener)
+
+      case Agent.get_and_update(:generic_stream_failing_attempts, &{&1, &1 + 1}) do
+        0 ->
+          helper = spawn_link(fn -> exit(:helper_failed) end)
+          send(listener, {:leftover, helper})
+          Process.sleep(20)
+          raise "connection setup failed"
+
+        1 ->
+          helper = spawn_link(fn -> Process.sleep(:infinity) end)
+          send(listener, {:leftover, helper})
+          exit(:token_timeout)
+
+        _ ->
+          Hueworks.Subscription.GenericEventStreamTest.Connection.start_link(bridge)
+      end
+    end
+  end
+
+  defmodule RefusedConnection do
+    def start_link(bridge) do
+      at = System.monotonic_time(:millisecond)
+      send(Process.whereis(:generic_stream_test_listener), {:refused_attempt, bridge.id, at})
+      {:error, :reauthorization_required}
     end
   end
 

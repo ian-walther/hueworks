@@ -64,7 +64,10 @@ defmodule Hueworks.Control.ImportRefreshTest do
       fn _ ->
         send(owner, {:started, self()})
         receive do: (:finish -> :ok)
-      end, timeout_ms: 100, retry_ms: 10)
+      end,
+      timeout_ms: 100,
+      retry_ms: 10
+    )
 
     DomainEvents.bridge_import_applied(1)
     assert_receive {:started, first}, 1_000
@@ -137,7 +140,9 @@ defmodule Hueworks.Control.ImportRefreshTest do
       fn _ ->
         send(owner, :attempt)
         {:error, :observations}
-      end, retry_ms: 100)
+      end,
+      retry_ms: 100
+    )
 
     DomainEvents.bridge_import_applied(1)
     assert_receive :attempt, 1_000
@@ -194,7 +199,9 @@ defmodule Hueworks.Control.ImportRefreshTest do
       fn id ->
         send(owner, {:recovered, id})
         :ok
-      end, recover_on_start: true)
+      end,
+      recover_on_start: true
+    )
 
     assert_receive {:recovered, ^id}, 1_000
     assert_receive {:bridge_runtime_refresh, ^id, %{state: :ready}}, 1_000

@@ -83,8 +83,9 @@ Pacing measures requests sent, not requests that succeeded: a busy or rejected a
 still advances both the bridge clock and the group clock, so a retry waits for both its
 backoff and the budget, and a refusal does not let the next group command out early.
 Actions discarded as stale without a dispatch consume nothing. Each bridge is admitted
-against the clock as it stands when its turn in the tick comes, so a slow synchronous
-dispatch to one bridge does not hand the next bridge a stale timestamp. A group command at the head of a bridge's
+against the clock as it stands when its turn in the tick comes. Dispatches run outside the
+executor process with at most one request in flight per bridge, so a slow bridge holds
+back only its own queue, and the pacing clocks start when its request is sent. A group command at the head of a bridge's
 queue that the bridge is not yet ready for lets a light command behind it go first and
 keeps its place; nothing is reordered otherwise. The queue's existing replace-targets rule
 means only the newest value per target waits, so a drag still ends at the last value.

@@ -48,8 +48,11 @@ defmodule Hueworks.Control.Operation do
         policy = policy_for(origin)
 
         case Transition.transition_ms(opts) do
-          duration_ms when is_integer(duration_ms) -> %{policy | duration_ms: duration_ms}
-          _ -> policy
+          duration_ms when is_integer(duration_ms) ->
+            TransitionPolicy.with_duration(policy, duration_ms)
+
+          _ ->
+            policy
         end
     end
   end

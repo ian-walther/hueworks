@@ -92,6 +92,25 @@ defmodule Hueworks.ActiveScenesTest do
     assert_receive {:active_scene_updated, ^area_id, nil}
   end
 
+  test "deleting the active scene announces that its Area has none; deleting another does not" do
+    area = insert_area()
+    active = insert_scene(area, "Chill")
+    other = insert_scene(area, "Focus")
+    area_id = area.id
+    active_id = active.id
+
+    {:ok, _} = ActiveScenes.set_active(active)
+    PubSub.subscribe(Hueworks.PubSub, ActiveScenes.topic())
+
+    {:ok, _} = Hueworks.Scenes.delete_scene(other)
+    refute_received {:active_scene_updated, ^area_id, _}
+    assert %ActiveScene{scene_id: ^active_id} = ActiveScenes.get_for_area(area_id)
+
+    {:ok, _} = Hueworks.Scenes.delete_scene(active)
+    assert_received {:active_scene_updated, ^area_id, nil}
+    assert ActiveScenes.get_for_area(area_id) == nil
+  end
+
   test "scene activation does not apply intent when active-scene persistence fails" do
     area = insert_area()
     scene = insert_scene(area, "Deleted Area Scene")

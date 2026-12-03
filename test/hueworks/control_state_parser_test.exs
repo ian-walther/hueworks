@@ -47,6 +47,19 @@ defmodule Hueworks.Control.StateParserTest do
            }) == %{x: 0.2222, y: 0.3333}
   end
 
+  test "z2m_state decodes an xy or hs report as its color, beside a synced color_temp" do
+    entity = %{supports_color: true, supports_temp: true}
+    color = %{"hue" => 0, "saturation" => 100, "x" => 0.6942, "y" => 0.2963}
+
+    for mode <- ["xy", "hs"] do
+      attrs = %{"state" => "ON", "color_mode" => mode, "color" => color, "color_temp" => 500}
+      assert StateParser.z2m_state(attrs, entity) == %{power: :on, x: 0.6942, y: 0.2963}
+    end
+
+    white = %{"color_mode" => "color_temp", "color" => color, "color_temp" => 250}
+    assert StateParser.z2m_state(white, entity) == %{kelvin: 4000}
+  end
+
   test "color_from_hue_event extracts xy color from Hue v2 light payloads" do
     assert StateParser.color_from_hue_event(%{
              "color" => %{"xy" => %{"x" => 0.4112, "y" => 0.321}}
@@ -223,11 +236,11 @@ defmodule Hueworks.Control.StateParserTest do
     assert StateParser.kelvin_from_z2m_attrs(attrs, entity) == %{kelvin: 2493}
   end
 
-  test "kelvin_from_z2m_attrs prefers xy in the 2600-2700 crossover band even when color_mode says color_temp" do
+  test "kelvin_from_z2m_attrs reads an xy-mode report in the 2600-2700 crossover band from its xy" do
     {x, y} = HomeAssistantPayload.extended_xy(2681)
 
     attrs = %{
-      "color_mode" => "color_temp",
+      "color_mode" => "xy",
       "color" => %{"x" => x, "y" => y},
       "color_temp_kelvin" => 3479
     }

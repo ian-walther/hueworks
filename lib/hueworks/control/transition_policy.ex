@@ -3,10 +3,15 @@ defmodule Hueworks.Control.TransitionPolicy do
 
   alias Hueworks.AppSettings
 
+  @max_duration_ms 24 * 60 * 60 * 1000
+
   @type scaling :: :brightness_delta | :none
   @type t :: %__MODULE__{duration_ms: non_neg_integer(), scaling: scaling()}
 
   defstruct duration_ms: 0, scaling: :none
+
+  @doc "The longest transition HueWorks accepts or schedules: 24 hours."
+  def max_duration_ms, do: @max_duration_ms
 
   def manual do
     settings = AppSettings.get_global()
@@ -29,6 +34,8 @@ defmodule Hueworks.Control.TransitionPolicy do
   def new(duration_ms, scaling)
       when is_integer(duration_ms) and duration_ms >= 0 and
              scaling in [:brightness_delta, :none] do
-    %__MODULE__{duration_ms: duration_ms, scaling: scaling}
+    %__MODULE__{duration_ms: min(duration_ms, @max_duration_ms), scaling: scaling}
   end
+
+  def with_duration(%__MODULE__{scaling: scaling}, duration_ms), do: new(duration_ms, scaling)
 end

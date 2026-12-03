@@ -6,7 +6,7 @@ defmodule Hueworks.LightsLivePipelineTest do
   alias Hueworks.AppSettings
   alias Hueworks.ActiveScenes
   alias Hueworks.Color
-  alias Hueworks.Control.{DesiredState, Executor, State}
+  alias Hueworks.Control.{DesiredState, Executor, ManualBaseline, State}
   alias Hueworks.Scenes
   alias Hueworks.Repo
 
@@ -196,8 +196,11 @@ defmodule Hueworks.LightsLivePipelineTest do
            ] = actions
 
     assert group_id == group.id
-    assert DesiredState.get(:light, light_a.id) == %{kelvin: 2400}
-    assert DesiredState.get(:light, light_b.id) == %{kelvin: 2400}
+    # A level sent to lights that are not on switches them on, taking the rest from the
+    # manual baseline (BH-SCN-5, BH-SCN-7).
+    expected = Map.put(ManualBaseline.power_on_state(), :kelvin, 2400)
+    assert DesiredState.get(:light, light_a.id) == expected
+    assert DesiredState.get(:light, light_b.id) == expected
 
     physical_group = State.get(:group, group.id)
     assert physical_group[:kelvin] != 2400
@@ -265,6 +268,9 @@ defmodule Hueworks.LightsLivePipelineTest do
     _ = DesiredState.put(:light, light_b.id, %{power: :on})
     _ = State.put(:light, light_a.id, %{power: :off})
     _ = State.put(:light, light_b.id, %{power: :on})
+    # The group's own stored state reads off, so the toggle sends "on". With no stored state
+    # the button would be drawn from the members (BH-WEB1-6), and one member is on.
+    _ = State.put(:group, group.id, %{power: :off})
 
     {:ok, view, _html} = live(conn, "/lights")
 
@@ -276,17 +282,21 @@ defmodule Hueworks.LightsLivePipelineTest do
 
     actions = Agent.get(actions_agent, & &1)
 
+    # Both members' desired state already says on, so "on" leaves it alone (BH-SCN-6).
+    # The member observed off is still planned again; the group carries the bare power-on,
+    # which the member that is on already matches.
     assert [
              %{
                type: :group,
                id: group_id,
-               desired: %{power: :on, brightness: 100, kelvin: 3000}
+               desired: desired
              }
            ] = actions
 
+    assert desired == %{power: :on}
     assert group_id == group.id
-    assert DesiredState.get(:light, light_a.id) == %{power: :on, brightness: 100, kelvin: 3000}
-    assert DesiredState.get(:light, light_b.id) == %{power: :on, brightness: 100, kelvin: 3000}
+    assert DesiredState.get(:light, light_a.id) == %{power: :on}
+    assert DesiredState.get(:light, light_b.id) == %{power: :on}
   end
 
   test "manual light toggle can be used repeatedly without reload",
@@ -381,6 +391,13 @@ defmodule Hueworks.LightsLivePipelineTest do
       })
 
     {:ok, scene} = Scenes.create_scene(%{name: "Evening", area_id: area.id})
+    {:ok, light_state} = Scenes.create_manual_light_state("Evening Warm", %{"brightness" => "60"})
+
+    {:ok, _components} =
+      Scenes.replace_scene_components(scene, [
+        %{name: "Lamp", light_ids: [light.id], light_state_id: to_string(light_state.id)}
+      ])
+
     {:ok, _} = ActiveScenes.set_active(scene)
 
     {:ok, view, html} = live(conn, "/lights")
@@ -435,6 +452,15 @@ defmodule Hueworks.LightsLivePipelineTest do
       })
 
     {:ok, scene} = Scenes.create_scene(%{name: "Evening", area_id: area.id})
+
+    {:ok, light_state} =
+      Scenes.create_manual_light_state("Evening Level", %{"brightness" => "50"})
+
+    # The scene covers the light, so it owns the light's levels while active.
+    {:ok, _components} =
+      Scenes.replace_scene_components(scene, [
+        %{name: "Evening", light_ids: [light.id], light_state_id: to_string(light_state.id)}
+      ])
 
     {:ok, view, _html} = live(conn, "/lights")
 
@@ -519,7 +545,16 @@ defmodule Hueworks.LightsLivePipelineTest do
     assert_in_delta actual_x, expected_x, 0.0001
     assert_in_delta actual_y, expected_y, 0.0001
 
-    assert DesiredState.get(:light, light.id) == %{power: :on, x: expected_x, y: expected_y}
+    # The light was not on, so it takes the baseline brightness; the color replaces the
+    # baseline temperature (BH-SCN-7).
+    %{brightness: baseline_brightness} = ManualBaseline.on_state()
+
+    assert DesiredState.get(:light, light.id) == %{
+             power: :on,
+             brightness: baseline_brightness,
+             x: expected_x,
+             y: expected_y
+           }
   end
 
   test "manual power-on while a circadian scene is active immediately reapplies circadian values for only that light",

@@ -61,5 +61,35 @@ defmodule Hueworks.AppSettings.HomeKitConfig do
 
   def default_bridge_name, do: @default_bridge_name
 
+  @doc """
+  Why a bridge name cannot be advertised over mDNS, or `:ok` when it can.
+
+  The name is the DNS-SD instance label: one DNS label of at most 63 bytes. mdns_lite
+  encodes it one codepoint per byte, so only ASCII survives, and a `.` would split it.
+  """
+  def bridge_name_problem(name) when is_binary(name) do
+    cond do
+      not ascii?(name) -> {:error, "must use only ASCII characters"}
+      String.contains?(name, ".") -> {:error, "must not contain a period"}
+      byte_size(name) > 63 -> {:error, "should be at most 63 characters"}
+      true -> :ok
+    end
+  end
+
+  @doc """
+  The name to advertise for a stored bridge name: the stored one when it can be advertised,
+  else the default (a name saved before the save-time check may not be).
+  """
+  def advertised_bridge_name(name) when is_binary(name) do
+    case bridge_name_problem(name) do
+      :ok -> name
+      {:error, _message} -> @default_bridge_name
+    end
+  end
+
+  def advertised_bridge_name(_name), do: @default_bridge_name
+
+  defp ascii?(name), do: name |> :binary.bin_to_list() |> Enum.all?(&(&1 < 128))
+
   defp fallback_value({:ok, value}), do: value
 end

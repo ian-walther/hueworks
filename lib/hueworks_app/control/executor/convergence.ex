@@ -86,18 +86,34 @@ defmodule Hueworks.Control.Executor.Convergence do
     end
   end
 
-  def stale_recovery_actions(action, state) do
-    now = state.now_fn.(:millisecond)
-    dispatched_revisions = state.dispatched_revisions
+  @doc """
+  Replans a stale action's lights from the current desired state. Lights in
+  `covered_light_ids` are left out: an action still queued for them was planned from
+  intent at least as new, and is itself replanned at dispatch if it goes stale, so the
+  stale action never speaks for them with its older operation and trace. Nothing is
+  replanned when every light is covered.
+  """
+  def stale_recovery_actions(action, state, covered_light_ids \\ MapSet.new()) do
+    case action_target_context(action) do
+      {:ok, _area_id, light_ids} ->
+        case Enum.reject(light_ids, &MapSet.member?(covered_light_ids, &1)) do
+          [] ->
+            []
 
-    recovery_actions_for(
-      action,
-      nil,
-      now,
-      dispatched_revisions,
-      0,
-      protected_light_ids(state)
-    )
+          remaining ->
+            recovery_actions_for(
+              action,
+              remaining,
+              state.now_fn.(:millisecond),
+              state.dispatched_revisions,
+              0,
+              protected_light_ids(state)
+            )
+        end
+
+      :error ->
+        []
+    end
   end
 
   defp recovery_actions_for(
@@ -132,14 +148,14 @@ defmodule Hueworks.Control.Executor.Convergence do
 
   defp action_target_context(%{type: :light, id: id}) when is_integer(id) do
     case Repo.get(LightSchema, id) do
-      %LightSchema{area_id: area_id} -> {:ok, area_id, [id]}
+      %LightSchema{area_id: area_id} when is_integer(area_id) -> {:ok, area_id, [id]}
       _ -> :error
     end
   end
 
   defp action_target_context(%{type: :group, id: id}) when is_integer(id) do
     case Repo.get(GroupSchema, id) do
-      %GroupSchema{area_id: area_id} ->
+      %GroupSchema{area_id: area_id} when is_integer(area_id) ->
         light_ids =
           Repo.all(from(gl in GroupLight, where: gl.group_id == ^id, select: gl.light_id))
 

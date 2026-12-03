@@ -19,6 +19,14 @@ defmodule HueworksWeb.LightStatesConfigLive do
          |> put_notice(:info, "Duplicated #{state.name}.")
          |> push_navigate(to: "/config/light-states/#{state.id}/edit")}
 
+      {:error, %Ecto.Changeset{} = changeset} ->
+        {:noreply,
+         put_notice(
+           socket,
+           :error,
+           "Unable to duplicate light state: #{Hueworks.Util.format_reason(changeset)}."
+         )}
+
       {:error, _reason} ->
         {:noreply, put_notice(socket, :error, "Unable to duplicate light state.")}
     end

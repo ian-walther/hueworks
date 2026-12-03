@@ -18,6 +18,23 @@ defmodule Hueworks.Import.PlanApplicationTest do
     insert_bridge!(Map.merge(defaults, attrs))
   end
 
+  test "an area create reuses an Area of that exact name and cuts a long name to the limit" do
+    create = %{"action" => "create"}
+    # SQLite's lower() folds only ASCII, so the case-insensitive match misses this one.
+    existing = Repo.insert!(%Area{name: "\u00C4RZTE", metadata: %{}})
+    long_name = String.duplicate("Long Room ", 20)
+
+    assert Hueworks.Import.Areas.upsert(%{name: "\u00C4RZTE"}, create) == existing.id
+
+    long_id = Hueworks.Import.Areas.upsert(%{name: long_name}, create)
+    assert is_integer(long_id)
+    assert Hueworks.Import.Areas.upsert(%{name: long_name}, create) == long_id
+
+    assert %Area{name: stored} = Repo.get!(Area, long_id)
+    assert stored == long_name |> String.slice(0, 120) |> String.trim()
+    assert Repo.aggregate(Area, :count) == 2
+  end
+
   test "area skip plan does not create a new area" do
     bridge = insert_bridge()
 

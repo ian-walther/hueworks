@@ -2,6 +2,10 @@ import Config
 
 config :elixir, :time_zone_database, Tzdata.TimeZoneDatabase
 
+# Zone rules come from the tzdata version in mix.lock and change only with a release; the
+# library would otherwise poll data.iana.org daily and rebuild its tables at run time.
+config :tzdata, :autoupdate, :disabled
+
 # Configure Ecto Repo
 config :hueworks, Hueworks.Repo,
   database: Path.expand("../hueworks_#{config_env()}.db", __DIR__),

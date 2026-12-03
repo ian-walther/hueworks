@@ -7,7 +7,12 @@ defmodule Hueworks.Import.Normalize.Z2M do
   @color_keys MapSet.new(["color", "color_hs", "color_xy", "hue", "saturation"])
 
   def normalize(bridge, raw, _opts \\ %{}) do
-    devices_raw = Normalize.fetch(raw, :devices) |> Normalize.normalize_list()
+    {multi_channel, devices_raw} =
+      raw
+      |> Normalize.fetch(:devices)
+      |> Normalize.normalize_list()
+      |> Enum.split_with(&multi_channel?/1)
+
     groups_raw = Normalize.fetch(raw, :groups) |> Normalize.normalize_list()
 
     lights =
@@ -59,8 +64,36 @@ defmodule Hueworks.Import.Normalize.Z2M do
       end)
 
     bridge
-    |> Normalize.base_normalized([], groups, lights, memberships)
+    |> Normalize.base_normalized([], groups, lights, memberships, skipped(multi_channel))
     |> Map.put(:external_spaces, external_spaces)
+  end
+
+  # Each light channel of a multi-gang dimmer or multi-channel controller has its own
+  # suffixed properties (`state_l1`, `brightness_l1`), which a single HueWorks light can
+  # neither command nor observe. Supporting each channel as its own light is later work.
+  defp multi_channel?(device) do
+    light_exposes = Enum.filter(device_exposes(device), &(Normalize.fetch(&1, :type) == "light"))
+
+    length(light_exposes) > 1 or
+      Enum.any?(light_exposes, &(not is_nil(Normalize.fetch(&1, :endpoint))))
+  end
+
+  defp skipped(devices) do
+    devices
+    |> Enum.map(fn device ->
+      source_id =
+        Normalize.normalize_source_id(
+          Normalize.fetch(device, :friendly_name) || Normalize.fetch(device, :ieee_address)
+        )
+
+      %{
+        source_id: source_id,
+        name: Normalize.fetch(device, :friendly_name) || source_id,
+        reason:
+          "This device has more than one light channel; multi-channel devices are not imported yet."
+      }
+    end)
+    |> Enum.filter(&is_binary(&1.source_id))
   end
 
   defp normalize_light(device) do
@@ -143,15 +176,34 @@ defmodule Hueworks.Import.Normalize.Z2M do
     end
   end
 
+  # Every bridge-side member stays in the list. One that is not an imported light (a
+  # smart plug, a switch, an unsupported device) is kept unresolved under its IEEE
+  # address or friendly name, as the Hue and Home Assistant normalizers keep theirs, so
+  # reimport keeps current membership and the group is recognized as incomplete.
   defp resolve_group_members(group, indexes) do
     group
     |> Normalize.fetch(:members)
     |> Normalize.normalize_list()
-    |> Enum.flat_map(&member_tokens/1)
-    |> Enum.map(&resolve_member_token(&1, indexes))
+    |> Enum.map(&resolve_member(&1, indexes))
     |> Enum.filter(&is_binary/1)
     |> Enum.uniq()
   end
+
+  defp resolve_member(member, indexes) do
+    tokens = member_tokens(member)
+
+    Enum.find_value(tokens, &resolve_member_token(&1, indexes)) ||
+      unresolved_member_id(member, tokens)
+  end
+
+  defp unresolved_member_id(member, tokens) when is_map(member) do
+    device = Normalize.fetch(member, :device) |> Normalize.normalize_map()
+
+    Normalize.fetch(member, :ieee_address) || Normalize.fetch(device, :ieee_address) ||
+      List.first(tokens)
+  end
+
+  defp unresolved_member_id(_member, tokens), do: List.first(tokens)
 
   defp member_tokens(member) when is_binary(member), do: [member]
 

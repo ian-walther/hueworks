@@ -491,6 +491,12 @@ defmodule HueworksWeb.ConfigLiveTest do
       ha_export_discovery_prefix: "homeassistant"
     })
 
+    # Republish reports success only for a connected export, so the stand-in broker accepts
+    # the export's connection first.
+    Export.reload()
+    Hueworks.ExportHarness.report_connected()
+    :sys.get_state(Export)
+
     {:ok, view, html} = live(conn, "/config/integrations")
 
     assert html =~ "Republish exported entities"

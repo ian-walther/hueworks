@@ -1,14 +1,19 @@
 defmodule HueworksWeb.SceneEditorLive do
   use Phoenix.LiveView
 
+  import Ecto.Query, only: [from: 2]
+
   alias Hueworks.ActiveScenes
   alias Hueworks.Groups
   alias Hueworks.Repo
   alias Hueworks.Areas
+  alias Hueworks.Control.TransitionPolicy
   alias Hueworks.Scenes
   alias Hueworks.Scenes.Builder
+  alias Hueworks.Schemas.{Light, Name}
   alias Hueworks.Util
   alias HueworksWeb.SceneBuilderComponent.Component
+  alias HueworksWeb.SceneBuilderComponent.State
 
   def mount(_params, _session, socket) do
     if connected?(socket) do
@@ -28,6 +33,8 @@ defmodule HueworksWeb.SceneEditorLive do
        scene_components: [Component.new()],
        scene_builder: nil,
        scene_area_lights: [],
+       scene_outside_lights: [],
+       scene_inactive_lights: %{},
        scene_area_groups: [],
        scene_presence_inputs: [],
        scene_light_states: [],
@@ -120,10 +127,12 @@ defmodule HueworksWeb.SceneEditorLive do
     end
   end
 
+  # Rows added or removed in the builder change which members are marked inactive.
   def handle_info({:scene_builder_updated, components, builder}, socket) do
     socket =
       socket
       |> assign(scene_components: components, scene_builder: builder)
+      |> assign_scene_membership()
       |> maybe_clear_scene_save_error()
 
     {:noreply, socket}
@@ -150,7 +159,7 @@ defmodule HueworksWeb.SceneEditorLive do
         assign_new_scene(
           socket,
           area,
-          cloned_scene_name(scene),
+          cloned_scene_name(scene, area.id),
           load_scene_components(scene),
           scene.activation_transition_ms
         )
@@ -194,6 +203,7 @@ defmodule HueworksWeb.SceneEditorLive do
             active_scene_id: active_scene_id,
             scene_save_error: nil
           )
+          |> assign_scene_membership()
         end
     end
   end
@@ -202,40 +212,15 @@ defmodule HueworksWeb.SceneEditorLive do
     with {:ok, transition_attrs} <- transition_attrs(socket) do
       attrs = %{name: name, area_id: socket.assigns.area_id} |> Map.merge(transition_attrs)
 
-      case Scenes.create_scene(attrs) do
+      case Scenes.create_scene_with_components(attrs, socket.assigns.scene_components) do
         {:ok, scene} ->
-          case Scenes.replace_scene_components(scene, socket.assigns.scene_components) do
-            {:ok, _} ->
-              {:noreply,
-               socket
-               |> put_flash(:info, "Scene saved.")
-               |> push_patch(to: "/areas/#{scene.area_id}/scenes/#{scene.id}/edit")}
+          {:noreply,
+           socket
+           |> put_flash(:info, saved_notice(dropped_lights(socket, scene.id)))
+           |> push_patch(to: "/areas/#{scene.area_id}/scenes/#{scene.id}/edit")}
 
-            {:error, :invalid_light_state} ->
-              _ = Scenes.delete_scene(scene)
-
-              {:noreply,
-               put_scene_error(
-                 socket,
-                 "Each component must use a saved light state or custom manual state before saving."
-               )}
-
-            {:error, :invalid_color_targets} ->
-              _ = Scenes.delete_scene(scene)
-
-              {:noreply,
-               put_scene_error(
-                 socket,
-                 "Manual color states can only target lights that support color."
-               )}
-
-            {:error, _} ->
-              _ = Scenes.delete_scene(scene)
-              {:noreply, put_scene_error(socket, "Unable to save scene components.")}
-          end
-
-        {:error, _changeset} ->
-          {:noreply, put_scene_error(socket, "Scene name is required.")}
+        {:error, reason} ->
+          {:noreply, put_scene_error(socket, save_error_message(reason, socket))}
       end
     else
       {:error, message} ->
@@ -258,37 +243,23 @@ defmodule HueworksWeb.SceneEditorLive do
             end
             |> Map.merge(transition_attrs)
 
-          case Scenes.update_scene(scene, attrs) do
+          case Scenes.update_scene_with_components(
+                 scene,
+                 attrs,
+                 socket.assigns.scene_components
+               ) do
             {:ok, updated} ->
-              case Scenes.replace_scene_components(updated, socket.assigns.scene_components) do
-                {:ok, _} ->
-                  _ = Scenes.refresh_active_scene(updated.id)
+              _ = Scenes.refresh_active_scene(updated.id)
+              moved = dropped_lights(socket, updated.id)
 
-                  {:noreply,
-                   socket
-                   |> assign(active_scene_id: active_scene_id_for_area(updated.area_id))
-                   |> put_flash(:info, "Scene saved.")}
+              {:noreply,
+               socket
+               |> assign(active_scene_id: active_scene_id_for_area(updated.area_id))
+               |> drop_moved_lights(moved)
+               |> put_flash(:info, saved_notice(moved))}
 
-                {:error, :invalid_light_state} ->
-                  {:noreply,
-                   put_scene_error(
-                     socket,
-                     "Each component must use a saved light state or custom manual state before saving."
-                   )}
-
-                {:error, :invalid_color_targets} ->
-                  {:noreply,
-                   put_scene_error(
-                     socket,
-                     "Manual color states can only target lights that support color."
-                   )}
-
-                {:error, _} ->
-                  {:noreply, put_scene_error(socket, "Unable to save scene components.")}
-              end
-
-            {:error, _changeset} ->
-              {:noreply, put_scene_error(socket, "Scene name is required.")}
+            {:error, reason} ->
+              {:noreply, put_scene_error(socket, save_error_message(reason, socket))}
           end
         else
           {:error, message} ->
@@ -296,6 +267,29 @@ defmodule HueworksWeb.SceneEditorLive do
         end
     end
   end
+
+  defp save_error_message(%Ecto.Changeset{errors: errors} = changeset, _socket) do
+    case Keyword.get(errors, :name) do
+      {_message, [validation: :required]} -> "Scene name is required."
+      _ -> "Scene not saved: #{Util.format_reason(changeset)}."
+    end
+  end
+
+  defp save_error_message(:invalid_light_state, _socket),
+    do: "Each component must use a saved light state or custom manual state before saving."
+
+  defp save_error_message(:invalid_color_targets, _socket),
+    do: "Manual color states can only target lights that support color."
+
+  defp save_error_message({:presence_input_required, light_id}, socket) do
+    light_name = State.light_name(socket.assigns.scene_area_lights, light_id)
+    "Choose a Presence Input for every Follow Presence light (#{light_name})."
+  end
+
+  defp save_error_message(:stale_reference, _socket),
+    do: "A light or Presence Input in this scene no longer exists. Reload the page."
+
+  defp save_error_message(_reason, _socket), do: "Unable to save scene components."
 
   defp assign_new_scene(socket, area, scene_name, components, activation_transition_ms \\ nil) do
     area_id = area.id
@@ -322,6 +316,112 @@ defmodule HueworksWeb.SceneEditorLive do
       active_scene_id: active_scene_id_for_area(area_id),
       scene_save_error: nil
     )
+    |> assign_scene_membership()
+  end
+
+  # The scene's rows name lights by ID. A light the scene no longer applies to keeps its row
+  # but is marked inactive with the reason, by the same three conditions the run-time filter
+  # uses (in the scene's Area, enabled, not a linked duplicate); a light moved to another
+  # Area is looked up so its row still shows its name.
+  defp assign_scene_membership(socket) do
+    area_light_ids = MapSet.new(socket.assigns.scene_area_lights, & &1.id)
+    member_ids = member_light_ids(socket.assigns.scene_components)
+    outside_ids = Enum.reject(member_ids, &MapSet.member?(area_light_ids, &1))
+
+    outside_lights =
+      if outside_ids == [],
+        do: [],
+        else: Repo.all(from(l in Light, where: l.id in ^outside_ids))
+
+    lights = Map.new(socket.assigns.scene_area_lights ++ outside_lights, &{&1.id, &1})
+
+    inactive =
+      member_ids
+      |> Enum.flat_map(fn light_id ->
+        case inactive_reason(Map.get(lights, light_id), socket.assigns.area_id) do
+          nil -> []
+          reason -> [{light_id, reason}]
+        end
+      end)
+      |> Map.new()
+
+    assign(socket, scene_outside_lights: outside_lights, scene_inactive_lights: inactive)
+  end
+
+  defp member_light_ids(components) do
+    components |> Enum.flat_map(&Map.get(&1, :light_ids, [])) |> Enum.uniq()
+  end
+
+  defp inactive_reason(nil, _area_id), do: "no longer exists"
+
+  defp inactive_reason(%{area_id: area_id}, area_id_now) when area_id != area_id_now,
+    do: "moved to another Area"
+
+  defp inactive_reason(%{enabled: false}, _area_id), do: "disabled"
+
+  defp inactive_reason(%{canonical_light_id: id}, _area_id) when not is_nil(id),
+    do: "linked as a duplicate"
+
+  defp inactive_reason(_light, _area_id), do: nil
+
+  # A save keeps only the lights in the scene's Area (`Scenes.Components.replace/2`), so the
+  # lights it dropped are the ones the editor submitted and the saved scene does not hold:
+  # lights now in another Area, whether they moved before the editor opened or while it was
+  # open. The notice names them, in the order the editor listed them.
+  defp dropped_lights(socket, scene_id) do
+    saved = scene_id |> Scenes.scene_component_light_ids() |> MapSet.new()
+
+    dropped_ids =
+      socket.assigns.scene_components
+      |> member_light_ids()
+      |> Enum.reject(&MapSet.member?(saved, &1))
+
+    names =
+      if dropped_ids == [],
+        do: %{},
+        else:
+          from(l in Light, where: l.id in ^dropped_ids)
+          |> Repo.all()
+          |> Map.new(&{&1.id, Util.display_name(&1)})
+
+    Enum.map(dropped_ids, &{&1, Map.get(names, &1, "Light #{&1}")})
+  end
+
+  defp drop_moved_lights(socket, []), do: socket
+
+  # The dropped rows go, and the Area's lights and groups are read again, so a light that
+  # left the Area while the editor was open is no longer offered for assignment.
+  defp drop_moved_lights(socket, moved) do
+    moved_ids = Enum.map(moved, &elem(&1, 0))
+    {area_lights, area_groups, _presence_inputs} = scene_area_data(socket.assigns.area_id)
+    socket = assign(socket, scene_area_lights: area_lights, scene_area_groups: area_groups)
+
+    components =
+      Enum.map(socket.assigns.scene_components, fn component ->
+        %{component | light_ids: component.light_ids -- moved_ids}
+        |> Component.normalize(
+          socket.assigns.scene_light_states,
+          socket.assigns.scene_presence_inputs
+        )
+      end)
+
+    builder =
+      Builder.build(
+        socket.assigns.scene_area_lights,
+        socket.assigns.scene_area_groups,
+        components
+      )
+
+    socket
+    |> assign(scene_components: components, scene_builder: builder)
+    |> assign_scene_membership()
+  end
+
+  defp saved_notice([]), do: "Scene saved."
+
+  defp saved_notice(moved) do
+    names = moved |> Enum.map(&elem(&1, 1)) |> Enum.join(", ")
+    "Scene saved. Removed from this scene because they are now in another Area: #{names}."
   end
 
   defp clone_source(area_id, nil) do
@@ -347,8 +447,12 @@ defmodule HueworksWeb.SceneEditorLive do
     end
   end
 
-  defp cloned_scene_name(scene) do
-    "#{Hueworks.Util.display_name(scene)} Copy"
+  # The first free "<shown name> Copy", "... Copy 2", ... among the shown names of the
+  # Area the clone is saved into.
+  defp cloned_scene_name(scene, area_id) do
+    scene
+    |> Util.display_name()
+    |> Name.free_copy_name(&Scenes.shown_name_taken?(area_id, &1))
   end
 
   defp maybe_clear_scene_save_error(socket) do
@@ -417,7 +521,11 @@ defmodule HueworksWeb.SceneEditorLive do
     with {value, ""} when value > 0 <- Integer.parse(assigns.activation_transition_value),
          multiplier when is_integer(multiplier) <-
            transition_unit_multiplier(assigns.activation_transition_unit) do
-      {:ok, %{activation_transition_ms: value * multiplier}}
+      duration_ms = value * multiplier
+
+      if duration_ms <= TransitionPolicy.max_duration_ms(),
+        do: {:ok, %{activation_transition_ms: duration_ms}},
+        else: {:error, "Custom activation transition must be 24 hours or less."}
     else
       _ -> {:error, "Custom activation transition must be a positive duration."}
     end

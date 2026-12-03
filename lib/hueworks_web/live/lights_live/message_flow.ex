@@ -15,7 +15,10 @@ defmodule HueworksWeb.LightsLive.MessageFlow do
 
   def info_updates({:active_scene_updated, area_id, scene_id}, assigns)
       when is_integer(area_id) and is_map(assigns) do
-    {:ok, StateUpdates.put_active_scene(assigns, area_id, scene_id)}
+    {:ok,
+     assigns
+     |> StateUpdates.put_active_scene(area_id, scene_id)
+     |> Map.put(:manual_lock, Loader.manual_lock(assigns.groups, assigns.lights))}
   end
 
   def info_updates({:control_state, :light, id, state}, assigns)

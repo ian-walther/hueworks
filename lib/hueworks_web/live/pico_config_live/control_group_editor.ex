@@ -70,6 +70,9 @@ defmodule HueworksWeb.PicoConfigLive.ControlGroupEditor do
           {:error, :invalid_name} ->
             assign(socket, save_status: nil, save_error: "Control groups need a name.")
 
+          {:error, :device_not_found} ->
+            Loader.device_not_found(socket)
+
           {:error, reason} ->
             assign(socket, save_status: nil, save_error: inspect(reason))
         end
@@ -114,6 +117,9 @@ defmodule HueworksWeb.PicoConfigLive.ControlGroupEditor do
 
           {:error, :invalid_name} ->
             assign(socket, save_status: nil, save_error: "Control groups need a name.")
+
+          {:error, :device_not_found} ->
+            Loader.device_not_found(socket)
 
           {:error, reason} ->
             assign(socket, save_status: nil, save_error: inspect(reason))

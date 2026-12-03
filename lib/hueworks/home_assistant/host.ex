@@ -61,7 +61,14 @@ defmodule Hueworks.HomeAssistant.Host do
     end
   end
 
-  defp explicit_port?(host), do: String.match?(host, ~r/:\d+$/)
+  # Only the authority (what comes before any path, query, or fragment) can carry a port, so
+  # `ha.local:8124/` keeps 8124 and `[fe80::1]` gets the default.
+  defp explicit_port?(host) do
+    host
+    |> String.split(["/", "?", "#"], parts: 2)
+    |> hd()
+    |> String.match?(~r/:\d+$/)
+  end
 
   defp canonical_base_url(uri) do
     uri

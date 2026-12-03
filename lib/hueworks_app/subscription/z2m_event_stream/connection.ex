@@ -2,6 +2,7 @@ defmodule Hueworks.Subscription.Z2MEventStream.Connection do
   @moduledoc false
 
   alias Hueworks.Control.Z2MConfig
+  alias Hueworks.Mqtt.ConnectionSupervisor
   alias Hueworks.Schemas.Bridge
 
   # Tortoise owns the handler process and exposes no handler-refresh callback.
@@ -11,7 +12,7 @@ defmodule Hueworks.Subscription.Z2MEventStream.Connection do
     monitor = if tree, do: Process.monitor(tree)
 
     try do
-      with :ok <- DynamicSupervisor.terminate_child(Tortoise.Supervisor, pid),
+      with :ok <- ConnectionSupervisor.terminate_child(pid),
            :ok <- await_tree_shutdown(monitor) do
         start_link(bridge)
       end
@@ -44,12 +45,14 @@ defmodule Hueworks.Subscription.Z2MEventStream.Connection do
       ]
       |> Keyword.merge(Z2MConfig.tortoise_auth_opts(config))
 
-    case Tortoise.Supervisor.start_child(start_opts) do
+    case ConnectionSupervisor.start_child(start_opts) do
       {:ok, pid} -> {:ok, pid}
       {:error, {:already_started, pid}} -> {:ok, pid}
       {:error, reason} -> {:error, reason}
     end
   end
+
+  def stop(pid) when is_pid(pid), do: ConnectionSupervisor.terminate_child(pid)
 
   def subscription_client_id(bridge_id),
     do: Hueworks.Instance.z2m_client_id("hwz2ms", bridge_id)
@@ -89,7 +92,7 @@ defmodule Hueworks.Subscription.Z2MEventStream.Connection do
          client_id:
            Hueworks.Subscription.Z2MEventStream.Connection.subscription_client_id(bridge_id),
          base_topic: base_topic,
-         base_levels: String.split(base_topic, "/", trim: true),
+         base_levels: Z2MTopology.base_levels(base_topic),
          last_refresh_at: System.monotonic_time(:millisecond),
          subscriptions: [{"#{base_topic}/#", 0}],
          subscribed?: false
@@ -116,8 +119,7 @@ defmodule Hueworks.Subscription.Z2MEventStream.Connection do
     def handle_message(topic_levels, payload, state) do
       with entity_source_id when is_binary(entity_source_id) <-
              Z2MTopology.entity_from_topic(topic_levels, state.base_levels),
-           {:ok, decoded} <- Jason.decode(IO.iodata_to_binary(payload)),
-           true <- is_map(decoded) do
+           {:ok, decoded} <- Z2MTopology.decode_state_payload(payload) do
         {:ok, handle_entity_state(entity_source_id, decoded, state)}
       else
         _ -> {:ok, state}

@@ -69,7 +69,15 @@ defmodule Hueworks.ImportReimportApplyTest do
                  ],
                  areas: [%{source_id: "bridge-area", name: "Bridge Area"}]
                }),
-               %{lights: %{"light.office" => true}, groups: %{}, areas: %{}}
+               # The stored "old-uid" conflicts with the incoming "new-uid" under the same
+               # source ID, so only an explicit "same entity" choice refreshes the row.
+               %{
+                 lights: %{
+                   "light.office" => %{"selected" => true, "resolution" => "same_entity"}
+                 },
+                 groups: %{},
+                 areas: %{}
+               }
              )
 
     refreshed = Repo.get!(Light, existing.id)

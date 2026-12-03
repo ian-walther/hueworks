@@ -112,8 +112,11 @@ defmodule Hueworks.Control.Planner.Context do
 
   defp transition_policy(_operation, opts) do
     case Transition.transition_ms(opts) do
-      value when is_integer(value) -> %{TransitionPolicy.manual() | duration_ms: value}
-      _ -> TransitionPolicy.manual()
+      value when is_integer(value) ->
+        TransitionPolicy.manual() |> TransitionPolicy.with_duration(value)
+
+      _ ->
+        TransitionPolicy.manual()
     end
   end
 

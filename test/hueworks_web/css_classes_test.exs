@@ -38,7 +38,9 @@ defmodule HueworksWeb.CssClassesTest do
 
     undefined =
       ((names -- defined) -- @unstyled_hooks) ++
-        Enum.reject(prefixes, fn prefix -> Enum.any?(defined, &String.starts_with?(&1, prefix)) end)
+        Enum.reject(prefixes, fn prefix ->
+          Enum.any?(defined, &String.starts_with?(&1, prefix))
+        end)
 
     assert undefined == [],
            "templates use classes app.css never defines:\n  " <> Enum.join(undefined, "\n  ")

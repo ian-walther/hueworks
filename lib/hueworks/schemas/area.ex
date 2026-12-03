@@ -3,6 +3,7 @@ defmodule Hueworks.Schemas.Area do
   import Ecto.Changeset
 
   alias Hueworks.PublishedIdentity
+  alias Hueworks.Schemas.Name
 
   schema "areas" do
     field(:name, :string)
@@ -31,6 +32,7 @@ defmodule Hueworks.Schemas.Area do
     |> cast(attrs, [:name, :display_name, :metadata])
     |> put_new_published_identities()
     |> validate_required([:name])
+    |> Name.validate()
     |> unique_constraint(:ha_device_identifier)
     |> unique_constraint(:ha_scene_select_identifier)
   end

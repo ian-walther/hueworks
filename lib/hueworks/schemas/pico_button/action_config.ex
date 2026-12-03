@@ -72,6 +72,8 @@ defmodule Hueworks.Schemas.PicoButton.ActionConfig do
     |> Util.put_unless_nil("area_id", config.area_id)
   end
 
+  # Every field is emitted, nil or [] when absent, so a cast onto a stored embed replaces
+  # the whole binding instead of keeping fields the new one does not name.
   defp normalize_input(attrs) do
     target_kind =
       normalized_target_kind(Map.get(attrs, :target_kind) || Map.get(attrs, "target_kind"))
@@ -79,20 +81,17 @@ defmodule Hueworks.Schemas.PicoButton.ActionConfig do
     target_id = Map.get(attrs, :target_id) || Map.get(attrs, "target_id")
     target_ids = Map.get(attrs, :target_ids) || Map.get(attrs, "target_ids")
 
-    %{}
-    |> Util.put_unless_nil("target_kind", target_kind)
-    |> maybe_put_target_id(target_kind, target_id, target_ids)
-    |> maybe_put_if(
-      "light_ids",
-      Targets.normalize_integer_ids(
-        Map.get(attrs, :light_ids) || Map.get(attrs, "light_ids") || []
-      ),
-      fn ids -> ids != [] end
-    )
-    |> Util.put_unless_nil(
-      "area_id",
-      Util.parse_optional_integer(Map.get(attrs, :area_id) || Map.get(attrs, "area_id"))
-    )
+    %{
+      "target_kind" => target_kind,
+      "scene_id" => input_scene_id(target_kind, target_id),
+      "target_ids" => input_target_ids(target_kind, target_id, target_ids),
+      "light_ids" =>
+        Targets.normalize_integer_ids(
+          Map.get(attrs, :light_ids) || Map.get(attrs, "light_ids") || []
+        ),
+      "area_id" =>
+        Util.parse_optional_integer(Map.get(attrs, :area_id) || Map.get(attrs, "area_id"))
+    }
   end
 
   defp normalized_target_kind(kind) when kind in [:scene, :control_groups], do: kind
@@ -100,23 +99,17 @@ defmodule Hueworks.Schemas.PicoButton.ActionConfig do
   defp normalized_target_kind("control_groups"), do: :control_groups
   defp normalized_target_kind(_kind), do: nil
 
-  defp maybe_put_target_id(attrs, :scene, target_id, _target_ids) do
-    Util.put_unless_nil(attrs, "scene_id", Util.parse_optional_integer(target_id))
+  defp input_scene_id(:scene, target_id), do: Util.parse_optional_integer(target_id)
+  defp input_scene_id(_target_kind, _target_id), do: nil
+
+  defp input_target_ids(:control_groups, target_id, target_ids) do
+    case normalize_target_ids(target_ids) do
+      [] -> normalize_target_ids(List.wrap(target_id))
+      ids -> ids
+    end
   end
 
-  defp maybe_put_target_id(attrs, :control_groups, target_id, target_ids) do
-    target_ids =
-      target_ids
-      |> normalize_target_ids()
-      |> case do
-        [] -> normalize_target_ids(List.wrap(target_id))
-        ids -> ids
-      end
-
-    maybe_put_if(attrs, "target_ids", target_ids, fn ids -> ids != [] end)
-  end
-
-  defp maybe_put_target_id(attrs, _target_kind, _target_id, _target_ids), do: attrs
+  defp input_target_ids(_target_kind, _target_id, _target_ids), do: []
 
   defp normalize_target_id(target_id) when is_binary(target_id) do
     case String.trim(target_id) do

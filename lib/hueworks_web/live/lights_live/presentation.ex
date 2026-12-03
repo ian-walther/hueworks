@@ -9,12 +9,25 @@ defmodule HueworksWeb.LightsLive.Presentation do
     |> Map.get(key, fallback)
   end
 
-  def manual_adjustment_locked?(active_scene_by_area, area_id)
-      when is_map(active_scene_by_area) do
-    is_integer(area_id) and Map.has_key?(active_scene_by_area, area_id)
+  # A light's level controls are locked when its own Area's active scene covers it; a group's
+  # when every member that has an Area is covered (`ManualControl.scene_owned_ids/2`, which
+  # the pages hold as `manual_lock`).
+  def manual_adjustment_locked?(%{lights: %MapSet{} = lights}, :light, id),
+    do: MapSet.member?(lights, id)
+
+  def manual_adjustment_locked?(%{groups: %MapSet{} = groups}, :group, id),
+    do: MapSet.member?(groups, id)
+
+  def manual_adjustment_locked?(_manual_lock, _kind, _id), do: false
+
+  def area_name(areas, area_id) when is_integer(area_id) do
+    case Enum.find(areas, &(&1.id == area_id)) do
+      nil -> "No Area Assigned"
+      area -> Hueworks.Util.display_name(area)
+    end
   end
 
-  def manual_adjustment_locked?(_active_scene_by_area, _area_id), do: false
+  def area_name(_areas, _area_id), do: "No Area Assigned"
 
   def color_preview(state_map, id) do
     state = Map.get(state_map, id, %{})

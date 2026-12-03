@@ -19,11 +19,11 @@ config :hueworks, :circadian_poll_enabled, false
 config :hueworks, :circadian_poll_interval_ms, 60_000
 config :hueworks, :ha_export_runtime_enabled, false
 config :hueworks, :homekit_runtime_enabled, false
+# Building a HomeKit config writes identity.json into the data path; keep it out of the project.
+config :hueworks, :homekit_data_path, Path.join(System.tmp_dir!(), "hueworks-test-homekit")
 config :hueworks, :import_refresh_enabled, false
 
 config :mdns_lite,
   hosts: [],
   ipv4_only: true,
   skip_udp: true
-
-config :tzdata, :autoupdate, :disabled

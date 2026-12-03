@@ -170,6 +170,8 @@ mix seed_bridges
 
 This task fails explicitly when the requested file is missing. It is never run by `mix setup` or `mix ecto.reset`.
 
+An entry matches an existing bridge by type and host. Re-seeding an existing bridge changes only what its entry states (`enabled` and `import_complete` are kept unless given), and a Home Assistant `token` replaces a browser sign-in. A credential key the bridge type does not use is rejected.
+
 Caseta credential files uploaded through the UI are stored under `priv/credentials/caseta/` by default. You can override the root with `CREDENTIALS_ROOT`.
 
 ## Security boundary
@@ -253,7 +255,8 @@ HUEWORKS_API_URL = "https://hueworks.home"
 HUEWORKS_API_TOKEN = "copy-from-HueWorks-Config"
 ```
 
-Use the base URL shown on the Config page. Do not commit the token or place it
+Use the API Base URL and token shown on Config > Integrations under AI API; both
+appear only while the API is enabled. Do not commit the token or place it
 in the MCP package. Rebuild the adapter and restart Codex after changing its
 source or configuration. The adapter's own contract tests run with
 `npm --prefix mcp test`.
@@ -269,9 +272,10 @@ mkdir -p data credentials
 # The container runs as UID 1000. On Linux, make these bind mounts writable by that UID.
 sudo chown -R 1000:1000 data credentials
 
-# set SECRET_KEY_BASE and PHX_HOST in .env
+# set SECRET_KEY_BASE (at least 64 bytes; `openssl rand -base64 48` makes one) and PHX_HOST in .env
 # direct Compose access uses PHX_SCHEME=http; set https only behind TLS termination
-# set PHX_URL_PORT when the public proxy port is not the scheme default
+# set PHX_URL_PORT to the port in the browser's address when it is not 4000 (http) or 443 (https);
+# changing PORT also requires PHX_URL_PORT, because the container always listens on 4000
 
 docker compose up -d
 ```
@@ -279,7 +283,8 @@ docker compose up -d
 What startup does:
 
 - checks for pending migrations and creates a consistent SQLite snapshot before applying them
-- retains the five newest automatic pre-migration snapshots in `./data/backups` by default
+- retains the five newest automatic pre-migration snapshots in `./data/backups` by default, pruning only after the migrations succeed
+- after a failed migration, a restart reuses the snapshot that failed run took of the same database at the same schema version (recorded in a `<database>.migrating` file beside it until a run finishes), provided the snapshot passes SQLite's integrity check, so a restart loop keeps the pre-upgrade snapshot; every other upgrade takes a fresh snapshot
 - runs release migrations automatically after the safety snapshot succeeds
 - starts the Phoenix server on port `4000`
 - reports container health through the non-sensitive `GET /health` readiness endpoint
@@ -290,12 +295,23 @@ To use the optional bridge-seed bootstrap, create `secrets.json` and start with 
 COMPOSE_FILE=docker-compose.yml:docker-compose.seeds.yml docker compose up -d
 ```
 
-The overlay seeds bridges once, records the successful bootstrap in `./data`, and leaves normal UI-based setup unchanged when the overlay is not selected.
+The overlay seeds bridges once, records the successful bootstrap in `./data`, and leaves normal UI-based setup unchanged when the overlay is not selected. The overlay mounts `secrets.json` read-only, so it must be readable by UID 1000 (for example `chmod 644 secrets.json`); an unreadable file stops startup and the container restarts in a loop.
+
+To upgrade, pull the new source and rebuild the image. The Compose file builds locally, so `docker compose up -d` without `--build` keeps running the old image:
+
+```bash
+git pull
+docker compose up -d --build
+```
+
+Startup takes the pre-migration snapshot described above before applying any new migrations.
+
+HueWorks makes no request for timezone data. Daylight-saving and zone rules come from the `tzdata` version built into the image, so they change only with a HueWorks update; a release updates that dependency to pick up new rules.
 
 Persistent data:
 
 - SQLite database: `./data`
-- HomeKit pairing data: `./data/homekit` by default, override with `HOMEKIT_DATA_PATH`
+- HomeKit pairing data: `./data/homekit` in Docker, set by `HOMEKIT_DATA_PATH`; without that variable (for example under `mix phx.server`) it is `data/homekit/<instance slug>`
 - uploaded credentials: `./credentials`
 
 HomeKit runtime:
@@ -304,10 +320,13 @@ HomeKit runtime:
 - Set `HOMEKIT_RUNTIME_ENABLED=true` when you are ready to expose the bridge and pair with Apple Home.
 - `HOMEKIT_PORT` defaults to `51827` so Apple Home does not have to rediscover a new HAP TCP port after every HueWorks restart.
 - `HOMEKIT_MDNS_HOST` defaults to `hueworks`, which advertises the bridge at `hueworks.local` over IPv4-only mDNS. Keep normal DNS such as `hueworks.home` pointed at the same host for browser access, but HomeKit discovery itself uses mDNS.
-- The Apple Home setup code is shown on the Config page in the HomeKit Bridge section.
+- The Apple Home setup code is shown on Config > Integrations in the HomeKit Bridge section.
+- The bridge's device ID, setup ID, and setup code are generated once per install and stored as `identity.json` in the HomeKit data path, beside the pairing data. Wiping that directory means a new identity and pairing again. An install that was already paired when the file was first written keeps the identity it was paired with.
+- `HUEWORKS_INSTANCE_NAME` (default: the build environment, `prod` for a release) names the instance. It is part of the MQTT client IDs and, when `HOMEKIT_DATA_PATH` is not set, of the HomeKit data path `data/homekit/<instance slug>`.
 - On first pairing, HueWorks initially exposes only the bridge accessory itself, then publishes exposed lights/groups/scenes shortly after pairing completes. This avoids Apple Home's initial add flow prompting for dumb prefilled child names.
-- If Apple Home and HueWorks get out of sync during pairing or testing, use Config -> HomeKit Bridge -> Reset Pairing to clear saved HomeKit controller pairings before adding the bridge again.
-- Light/group HomeKit export can expose entities as on/off switches or dimmable lights. In light mode, entities that support color also get hue and saturation, and entities that support temperature get color temperature. On/off and brightness control have been used against Apple Home on hardware; color, temperature, and identity survival across topology changes are implemented and tested but not yet verified on hardware. Level and color writes are refused while a HueWorks scene is active in the area.
+- If Apple Home and HueWorks get out of sync during pairing or testing, use Config > Integrations > HomeKit Bridge > Reset pairing to clear saved HomeKit controller pairings before adding the bridge again.
+- Light/group HomeKit export can expose entities as on/off switches or dimmable lights. In light mode, entities that support color also get hue and saturation, and entities that support temperature get color temperature. On/off and brightness control have been used against Apple Home on hardware; color, temperature, and identity survival across topology changes are implemented and tested but not yet verified on hardware. Level and color writes are refused for a light the HueWorks scene active in its area covers, except a brightness that switches such a light off (0) or on, which the scene applies at its own level. A light the active scene does not cover takes the written level as if no scene were active.
+- A HomeKit bridge may carry at most 150 accessories, and the bridge itself is one of them. Config > Integrations warns when the exported lights, groups, and scenes would publish more; HueWorks still publishes all of them.
 - HomeKit accessory and characteristic IDs are persisted per entity, so adding, removing, or renaming an exposed entity, or a light or group gaining or losing color support, never renumbers anything else in Apple Home.
 - The HomeKit protocol library is an identity-only fork of `hap` vendored at `vendor/hap`; see `vendor/hap/FORK.md`.
 - HomeKit control tuning lives in application config: `homekit_write_coalesce_ms` (default 25), `homekit_value_cache_ttl_ms` (default 5000), `homekit_notify_debounce_ms` (default 100), and `homekit_write_transition_ms` (default 100). See [docs/homekit-internals.md](docs/homekit-internals.md).
@@ -317,11 +336,13 @@ HomeKit runtime:
 Home Assistant MQTT export:
 
 - Scenes, area scene selectors, lights, groups, and Presence Inputs are published through Home Assistant MQTT discovery when Home Assistant export is enabled.
-- A scene can use the scene editor's **Activation Transition** setting: `Default` follows the global manual timing, while `Custom` applies an unscaled fade whenever that scene is explicitly activated. The setting does not affect later circadian adjustments or presence changes.
-- For an automation that needs a one-shot scene fade, publish JSON directly to the discovered command topic instead of using Home Assistant's normal scene/select service. Direct-scene example: `{"transition_ms":30000}`. Area-select example: `{"option":"Evening Auto","transition_ms":30000}`. Plain `ON` scene commands and plain area-select options remain supported.
+- Commands are applied only for what is exported in that form: scene commands need scene export, selector commands need selector export, and a light or group command needs light export, an enabled row, and the row's export mode (`switch` or `light`) to match the command topic.
+- A scene can use the scene editor's **Activation transition** setting: `Default` follows the global manual timing, while `Custom` applies an unscaled fade whenever that scene is explicitly activated. The setting does not affect later circadian adjustments or presence changes.
+- For an automation that needs a one-shot scene fade, publish JSON directly to the discovered command topic instead of using Home Assistant's normal scene/select service. Direct-scene example: `{"transition_ms":30000}`. Area-select example: `{"option":"Evening Auto","transition_ms":30000}`. A `transition_ms` above 86400000 (24 hours) is ignored. Plain `ON` scene commands and plain area-select options remain supported. Publish these commands without the retain flag: HueWorks deletes any retained message on its command topics each time it connects, and never applies one.
 - Presence Inputs are configured per area on `/areas` and exported as writable MQTT switches. `ON` means `Occupied`; `OFF` means `Unoccupied`.
 - Scene components can use `Follow Presence` as a power policy for individual lights or nested groups. The policy resolves to on/off from the selected Presence Input when a scene is applied.
-- Home Assistant owns Presence Input values. Changing one stores and republishes state, then recomputes only the active-scene lights that follow that specific input.
+- Home Assistant owns Presence Input values. Changing one stores and republishes state, then recomputes only the active-scene lights that follow that specific input. A light switched on or off by hand keeps that state, whatever its Presence Input does, until the scene is activated again.
+- Something removed in HueWorks while the MQTT broker is unreachable stays in Home Assistant as an entity that does nothing. Delete it in Home Assistant by hand.
 - Global sunrise and sunset bounds are exported as editable MQTT text entities. See [Circadian Timing And Global Bounds](docs/circadian-timing.md) for their semantics, entity IDs, and clear behavior.
 
 Useful commands:
@@ -344,7 +365,7 @@ docker compose run --rm --no-deps hueworks \
 docker compose up -d
 ```
 
-Restore validates the selected backup, preserves it, and creates a `*_pre_restore_*` recovery snapshot of the current database before replacement. `DATABASE_BACKUP_RETENTION` changes the automatic pre-migration retention count; manual and pre-restore snapshots are never pruned automatically.
+Restore validates the selected backup (SQLite integrity check, and at least one table, so an empty file is refused), preserves it, and creates a `*_pre_restore_*` recovery snapshot of the current database before replacement. `DATABASE_BACKUP_RETENTION` changes the automatic pre-migration retention count; it must be a whole number of at least 1, and any other value (0, a negative number, or not a number) means the default of 5; manual and pre-restore snapshots are never pruned automatically.
 
 ## Common Mix Tasks
 

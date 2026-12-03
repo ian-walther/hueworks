@@ -92,7 +92,16 @@ defmodule HueworksWeb.SetupAreasLive do
        |> load_design()
        |> put_notice(:info, "HueWorks Area created and mapped.")}
     else
-      _ -> {:noreply, put_notice(socket, :error, "Enter a valid HueWorks Area name.")}
+      {:error, %Ecto.Changeset{} = changeset} ->
+        {:noreply,
+         put_notice(
+           socket,
+           :error,
+           "HueWorks Area not created: #{Util.format_reason(changeset)}."
+         )}
+
+      _ ->
+        {:noreply, put_notice(socket, :error, "Enter a valid HueWorks Area name.")}
     end
   end
 

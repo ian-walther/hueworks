@@ -12,6 +12,7 @@ defmodule Hueworks.Import.EntityAttrs do
       source_id: Normalize.entity_source_id(light),
       bridge_id: bridge.id,
       supports_color: capabilities |> Normalize.fetch(:color) |> Normalize.truthy?(),
+      supports_brightness: supports_brightness?(capabilities),
       supports_temp: capabilities |> Normalize.fetch(:color_temp) |> Normalize.truthy?(),
       reported_min_kelvin: Normalize.fetch(capabilities, :reported_kelvin_min),
       reported_max_kelvin: Normalize.fetch(capabilities, :reported_kelvin_max),
@@ -30,6 +31,7 @@ defmodule Hueworks.Import.EntityAttrs do
       source_id: Normalize.entity_source_id(group),
       bridge_id: bridge.id,
       supports_color: capabilities |> Normalize.fetch(:color) |> Normalize.truthy?(),
+      supports_brightness: supports_brightness?(capabilities),
       supports_temp: capabilities |> Normalize.fetch(:color_temp) |> Normalize.truthy?(),
       reported_min_kelvin: Normalize.fetch(capabilities, :reported_kelvin_min),
       reported_max_kelvin: Normalize.fetch(capabilities, :reported_kelvin_max),
@@ -68,4 +70,13 @@ defmodule Hueworks.Import.EntityAttrs do
   end
 
   defp group_metadata(group), do: Normalize.fetch(group, :metadata) || %{}
+
+  # Every normalizer computes `capabilities.brightness`; a source that omits it keeps the
+  # "can dim" default rather than being treated as on/off only.
+  defp supports_brightness?(capabilities) do
+    case Normalize.fetch(capabilities, :brightness) do
+      nil -> true
+      value -> Normalize.truthy?(value)
+    end
+  end
 end

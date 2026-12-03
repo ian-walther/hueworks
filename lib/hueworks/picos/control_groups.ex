@@ -49,7 +49,46 @@ defmodule Hueworks.Picos.ControlGroups do
     |> normalize()
   end
 
-  def save(%PicoDevice{} = device, attrs) when is_map(attrs) do
+  # Both writers re-read the device row inside one immediate transaction and change the
+  # stored control-group list, never the caller's struct, so a page that loaded earlier
+  # changes only the group it names. Two pages editing the same group stay last-write-wins.
+  def save(%PicoDevice{id: device_id}, attrs) when is_map(attrs) do
+    in_device_transaction(device_id, fn device ->
+      case saved_groups(device, attrs) do
+        {:ok, groups} -> put_control_groups(device, groups)
+        {:error, reason} -> Repo.rollback(reason)
+      end
+    end)
+  end
+
+  def delete(%PicoDevice{id: device_id}, group_id) when is_binary(group_id) do
+    in_device_transaction(device_id, fn device ->
+      device
+      |> list_for_device()
+      |> Enum.reject(&(&1["id"] == group_id))
+      |> then(&put_control_groups(device, &1))
+
+      device_id
+      |> buttons_for_group(group_id)
+      |> Enum.each(&remove_group_target!(&1, group_id))
+    end)
+  end
+
+  defp in_device_transaction(device_id, fun) do
+    fn ->
+      case Repo.get(PicoDevice, device_id) do
+        nil -> Repo.rollback(:device_not_found)
+        device -> fun.(device)
+      end
+    end
+    |> Repo.transaction(mode: :immediate)
+    |> case do
+      {:ok, _result} -> {:ok, Devices.get(device_id)}
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  defp saved_groups(device, attrs) do
     with area_id when is_integer(area_id) <- device.area_id,
          name when is_binary(name) and name != "" <- String.trim(attrs["name"] || ""),
          group_id <- attrs["id"] || Ecto.UUID.generate() do
@@ -57,7 +96,7 @@ defmodule Hueworks.Picos.ControlGroups do
       light_ids = Targets.normalize_integer_ids(attrs["light_ids"])
 
       if Targets.valid_area_targets?(area_id, group_ids, light_ids) do
-        updated_groups =
+        groups =
           device
           |> list_for_device()
           |> Enum.reject(&(&1["id"] == group_id))
@@ -71,9 +110,7 @@ defmodule Hueworks.Picos.ControlGroups do
           ])
           |> Enum.sort_by(&String.downcase(&1["name"]))
 
-        update_device_metadata(device, fn metadata ->
-          Map.put(metadata, "control_groups", updated_groups)
-        end)
+        {:ok, groups}
       else
         {:error, :invalid_targets}
       end
@@ -83,24 +120,36 @@ defmodule Hueworks.Picos.ControlGroups do
     end
   end
 
-  def delete(%PicoDevice{} = device, group_id) when is_binary(group_id) do
-    control_groups = Enum.reject(list_for_device(device), &(&1["id"] == group_id))
-    buttons = buttons_for_group(device.id, group_id)
+  # `device` is the row just read inside the transaction; only its `"control_groups"` key
+  # changes.
+  defp put_control_groups(%PicoDevice{} = device, groups) do
+    device
+    |> PicoDevice.changeset(%{
+      metadata: Map.put(device.metadata || %{}, "control_groups", groups)
+    })
+    |> Repo.update()
+    |> case do
+      {:ok, updated} -> updated
+      {:error, changeset} -> Repo.rollback(changeset)
+    end
+  end
 
-    Repo.transaction(fn ->
-      update_device_metadata!(device, fn metadata ->
-        Map.put(metadata, "control_groups", control_groups)
-      end)
-
-      Enum.each(buttons, fn button ->
+  # The deleted group leaves the button's targets; a button with no target left is unbound.
+  defp remove_group_target!(%PicoButton{} = button, group_id) do
+    case PicoButton.action_config_struct(button).target_ids -- [group_id] do
+      [] ->
         button
         |> Ecto.Changeset.change(%{action_type: nil, enabled: true})
         |> Ecto.Changeset.put_embed(:action_config, nil)
         |> Repo.update!()
-      end)
-    end)
 
-    {:ok, Devices.get(device.id)}
+      remaining ->
+        # `on_replace: :update` takes the fields to change as a map.
+        button
+        |> Ecto.Changeset.change()
+        |> Ecto.Changeset.put_embed(:action_config, %{target_ids: remaining})
+        |> Repo.update!()
+    end
   end
 
   def clone_for_copy(%PicoDevice{} = device) do
@@ -115,22 +164,6 @@ defmodule Hueworks.Picos.ControlGroups do
         "light_ids" => group["light_ids"]
       }
     end)
-  end
-
-  defp update_device_metadata(%PicoDevice{} = device, fun) when is_function(fun, 1) do
-    device
-    |> PicoDevice.changeset(%{metadata: fun.(device.metadata || %{})})
-    |> Repo.update()
-    |> case do
-      {:ok, updated} -> {:ok, Devices.get(updated.id)}
-      other -> other
-    end
-  end
-
-  defp update_device_metadata!(%PicoDevice{} = device, fun) when is_function(fun, 1) do
-    device
-    |> PicoDevice.changeset(%{metadata: fun.(device.metadata || %{})})
-    |> Repo.update!()
   end
 
   defp buttons_for_group(device_id, group_id) do

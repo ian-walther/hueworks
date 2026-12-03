@@ -1,13 +1,22 @@
 defmodule Hueworks.Import.ReimportReview do
   @moduledoc false
 
-  alias Hueworks.Import.{EntityAttrs, EntityMatch, Normalize, NormalizeJson, ReviewPlan}
+  alias Hueworks.Import.{
+    EntityAttrs,
+    EntityMatch,
+    GroupCompleteness,
+    Normalize,
+    NormalizeJson,
+    ReviewPlan
+  }
+
   alias Hueworks.Util
 
   @bridge_fields [
     {:name, "Bridge name"},
     {:source_id, "Source ID"},
     {:external_id, "Stable identifier"},
+    {:supports_brightness, "Brightness support"},
     {:supports_color, "Color support"},
     {:supports_temp, "Temperature support"},
     {:reported_min_kelvin, "Minimum Kelvin"},
@@ -15,7 +24,7 @@ defmodule Hueworks.Import.ReimportReview do
     {:metadata, "Bridge metadata"}
   ]
 
-  def build(bridge, normalized_import, reimport, plan, current_lights, current_groups, areas) do
+  def build(bridge, normalized_import, reimport, plan, current_lights, current_groups, _areas) do
     incoming_lights = normalized_entries(normalized_import, :lights)
     incoming_groups = normalized_entries(normalized_import, :groups)
     statuses = reimport.statuses
@@ -27,9 +36,9 @@ defmodule Hueworks.Import.ReimportReview do
         incoming_lights,
         current_lights,
         Normalize.fetch(statuses, :lights) || %{},
-        plan,
+        {plan, Normalize.fetch(reimport, :plan)},
         normalized_import,
-        areas
+        current_lights
       )
 
     group_items =
@@ -39,9 +48,9 @@ defmodule Hueworks.Import.ReimportReview do
         incoming_groups,
         current_groups,
         Normalize.fetch(statuses, :groups) || %{},
-        plan,
+        {plan, Normalize.fetch(reimport, :plan)},
         normalized_import,
-        areas
+        current_lights
       )
 
     items = light_items ++ group_items
@@ -92,73 +101,68 @@ defmodule Hueworks.Import.ReimportReview do
     }
   end
 
+  # One item per status the plan gave: incoming entities, and the stored rows the plan found
+  # missing (`ReimportPlan.missing_entries/3`). A stored row the plan did not find missing
+  # (an incoming entity matches it, holds its key, or holds its source ID) is not listed as
+  # removed.
   defp build_items(
          bridge,
          type,
          incoming,
          current,
          statuses,
-         plan,
+         {plan, reimport_plan},
          normalized_import,
-         areas
+         light_rows
        ) do
     incoming_by_source = Map.new(incoming, &{Normalize.entity_source_id(&1), &1})
     bridge_areas = bridge_area_names(normalized_import)
+    same_entity_allowed = EntityMatch.same_entity_allowed(current, incoming, type)
 
-    status_items =
-      Enum.map(statuses, fn {source_id, status} ->
-        incoming_entry = Map.get(incoming_by_source, source_id)
-        current_entry = match_current(current, incoming_entry, source_id, status, type)
+    Enum.map(statuses, fn {source_id, status} ->
+      incoming_entry = Map.get(incoming_by_source, source_id)
+      current_entry = match_current(current, incoming_entry, source_id, status, type)
 
-        item = %{
-          type: type,
-          type_label: if(type == :light, do: "Light", else: "Group"),
-          source_id: source_id,
-          status: status,
-          incoming: incoming_entry,
-          current: current_entry,
-          name: display_name(current_entry, incoming_entry, type),
-          bridge_name: incoming_name(incoming_entry),
-          current_area: current_area_name(current_entry),
-          bridge_area: bridge_area_name(incoming_entry, bridge_areas),
-          hidden_duplicate?: hidden_duplicate?(current_entry, type),
-          resolution: ReviewPlan.entity_resolution(plan, plural(type), source_id),
-          selected?: ReviewPlan.selected?(plan, plural(type), source_id),
-          target_area_id: ReviewPlan.entity_target_area(plan, plural(type), source_id),
-          changes: bridge_changes(bridge, current_entry, incoming_entry, type),
-          membership_warning: nil,
-          dependencies: []
-        }
-
-        maybe_add_membership(item, normalized_import, current, plan, areas)
-      end)
-
-    missing_statuses = MapSet.new(Enum.map(status_items, & &1.source_id))
-
-    current
-    |> Enum.reject(&MapSet.member?(missing_statuses, &1.source_id))
-    |> Enum.map(fn record ->
-      %{
+      item = %{
         type: type,
         type_label: if(type == :light, do: "Light", else: "Group"),
-        source_id: record.source_id,
-        status: :missing,
-        incoming: nil,
-        current: record,
-        name: Util.display_name(record),
-        bridge_name: nil,
-        current_area: current_area_name(record),
-        bridge_area: "Unassigned",
-        hidden_duplicate?: hidden_duplicate?(record, type),
-        resolution: ReviewPlan.entity_resolution(plan, plural(type), record.source_id),
-        selected?: false,
-        target_area_id: nil,
-        changes: [],
+        source_id: source_id,
+        status: status,
+        incoming: incoming_entry,
+        current: current_entry,
+        name: display_name(current_entry, incoming_entry, type),
+        bridge_name: incoming_name(incoming_entry),
+        current_area: current_area_name(current_entry),
+        bridge_area: bridge_area_name(incoming_entry, bridge_areas),
+        hidden_duplicate?: hidden_duplicate?(current_entry, type),
+        resolution: ReviewPlan.entity_resolution(plan, plural(type), source_id),
+        selected?: ReviewPlan.selected?(plan, plural(type), source_id),
+        target_area_id: ReviewPlan.entity_target_area(plan, plural(type), source_id),
+        changes: bridge_changes(bridge, current_entry, incoming_entry, type),
+        same_entity_allowed?: MapSet.member?(same_entity_allowed, source_id),
+        old_row_deletable?:
+          status == :ambiguous_identity and is_map(current_entry) and
+            old_row_key?(reimport_plan, type, source_id),
         membership_warning: nil,
         dependencies: []
       }
+
+      maybe_add_membership(item, normalized_import, light_rows, plan)
     end)
-    |> Kernel.++(status_items)
+  end
+
+  # "Delete old light"/"Delete old group" is offered for an ambiguous item when the plan
+  # recorded the key of the stored row holding its source ID (`ReimportPlan`), which apply
+  # checks before it deletes that row.
+  defp old_row_key?(reimport_plan, type, source_id) do
+    reimport_plan
+    |> Normalize.fetch(plural(type))
+    |> Kernel.||(%{})
+    |> Normalize.fetch(source_id)
+    |> case do
+      %{} = entry -> is_binary(Normalize.fetch(entry, :expected_external_id))
+      _other -> false
+    end
   end
 
   defp match_current(current, incoming, source_id, status, type)
@@ -185,8 +189,8 @@ defmodule Hueworks.Import.ReimportReview do
       end
 
     Enum.flat_map(@bridge_fields, fn {field, label} ->
-      current_value = Map.get(current, field)
-      bridge_value = Map.get(attrs, field)
+      current_value = current |> Map.get(field) |> review_value(field)
+      bridge_value = attrs |> Map.get(field) |> review_value(field)
 
       if comparable_value(current_value) == comparable_value(bridge_value) do
         []
@@ -196,12 +200,14 @@ defmodule Hueworks.Import.ReimportReview do
     end)
   end
 
+  # A bridge-side member is resolved when it is one of the bridge's light rows (hidden
+  # duplicates included) or a light the plan selects for import. A source ID the plan does
+  # not list as a light, such as a nested group, stays unresolved.
   defp maybe_add_membership(
          %{type: :group, status: :existing} = item,
          normalized,
-         lights,
-         plan,
-         _areas
+         light_rows,
+         plan
        ) do
     memberships =
       normalized
@@ -222,8 +228,8 @@ defmodule Hueworks.Import.ReimportReview do
     if upstream_members != [] or explicit_empty? do
       unresolved =
         Enum.reject(upstream_members, fn member_source_id ->
-          Enum.any?(lights, &(&1.source_id == member_source_id)) or
-            ReviewPlan.selected?(plan, :lights, member_source_id)
+          Enum.any?(light_rows, &(&1.source_id == member_source_id)) or
+            plan_selects_light?(plan, member_source_id)
         end)
 
       current_members =
@@ -256,7 +262,19 @@ defmodule Hueworks.Import.ReimportReview do
     end
   end
 
-  defp maybe_add_membership(item, _normalized, _lights, _plan, _areas), do: item
+  defp maybe_add_membership(item, _normalized, _light_rows, _plan), do: item
+
+  defp plan_selects_light?(plan, source_id) do
+    plan
+    |> Normalize.fetch(:lights)
+    |> Normalize.normalize_map()
+    |> Normalize.fetch(source_id)
+    |> case do
+      true -> true
+      %{} = entry -> Map.get(entry, "selected", true) != false
+      _ -> false
+    end
+  end
 
   defp upstream_members_empty?(nil), do: false
 
@@ -288,7 +306,12 @@ defmodule Hueworks.Import.ReimportReview do
       end)
 
     disable_count = Enum.count(items, &(&1.status == :missing and &1.resolution == "disable"))
-    delete_count = Enum.count(items, &(&1.status == :missing and &1.resolution == "delete"))
+
+    delete_count =
+      Enum.count(
+        items,
+        &(&1.status in [:missing, :ambiguous_identity] and &1.resolution == "delete")
+      )
 
     %{
       import: import_count,
@@ -337,6 +360,11 @@ defmodule Hueworks.Import.ReimportReview do
     do: is_integer(record.canonical_group_id) and !record.enabled
 
   defp count_grouped(groups), do: Enum.sum(Enum.map(groups, &length(&1.items)))
+
+  # `unresolved_members` is derived by GroupCompleteness after memberships are written, so
+  # the incoming attrs never carry it; it is not a bridge change.
+  defp review_value(%{} = metadata, :metadata), do: Map.delete(metadata, GroupCompleteness.key())
+  defp review_value(value, _field), do: value
 
   defp comparable_value(value) when is_map(value), do: NormalizeJson.to_map(value)
   defp comparable_value(value), do: value

@@ -1,3 +1,4 @@
+import "phoenix_html"
 import { Socket } from "phoenix"
 import { LiveSocket } from "phoenix_live_view"
 
@@ -203,6 +204,21 @@ Hooks.ColorHueSlider = {
 Hooks.ColorSaturationSlider = {
   mounted() {
     bindBufferedColorSlider(this, (value) => `${value}%`)
+  }
+}
+
+// Reports the browser's timezone once, so the General page can preselect it while no
+// timezone has been chosen. The server ignores it otherwise.
+Hooks.BrowserTimezone = {
+  mounted() {
+    let timezone = null
+    try {
+      timezone = Intl.DateTimeFormat().resolvedOptions().timeZone || null
+    } catch (_error) {
+      timezone = null
+    }
+
+    if (timezone) this.pushEvent("browser_timezone", { timezone })
   }
 }
 

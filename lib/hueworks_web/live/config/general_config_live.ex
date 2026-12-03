@@ -29,8 +29,8 @@ defmodule HueworksWeb.GeneralConfigLive do
     if connected?(socket), do: PubSub.subscribe(Hueworks.PubSub, DomainEvents.topic())
 
     app_setting = AppSettings.get_global()
-    timezone = app_setting.timezone || "Etc/UTC"
     persisted = persisted_form_values(app_setting)
+    timezone = persisted.timezone
 
     {:ok,
      assign(socket,
@@ -77,31 +77,49 @@ defmodule HueworksWeb.GeneralConfigLive do
      |> assign(timezones: ConfigHelpers.timezone_options(values.timezone))}
   end
 
+  # The settings a save is applied to carry a timezone even when nobody chose one (the
+  # fallback's, or a row an integration save created), so the changeset cannot refuse a
+  # blank choice; the page does.
+  #
+  # A save that leaves both coordinates blank on an install with none saved sets no
+  # location: it stores the other fields (the transition timing) without the timezone, and
+  # needs no zone chosen. A save that gives any coordinate still needs all three location
+  # fields, and a zone nobody chose is never stored with coordinates (BH-WEB4-7).
   def handle_event("save_global_solar", params, socket) do
-    attrs =
-      params
-      |> form_values(socket.assigns)
-      |> edited_values(socket.assigns.persisted_form)
+    values = form_values(params, socket.assigns)
+    persisted = socket.assigns.persisted_form
 
-    case AppSettings.upsert_global(attrs) do
-      {:ok, app_setting} ->
-        {:noreply,
-         socket
-         |> assign(
-           latitude: ConfigHelpers.format_coord(app_setting.latitude),
-           longitude: ConfigHelpers.format_coord(app_setting.longitude),
-           timezone: app_setting.timezone,
-           default_transition_ms:
-             ConfigHelpers.format_integer(app_setting.default_transition_ms || 0),
-           scale_transition_by_brightness: app_setting.scale_transition_by_brightness == true,
-           timezones: ConfigHelpers.timezone_options(app_setting.timezone)
-         )
-         |> push_navigate(to: socket.assigns.exit_path)}
+    cond do
+      no_location?(values) and no_location?(persisted) ->
+        values
+        |> edited_values(persisted)
+        |> Map.drop([:latitude, :longitude, :timezone])
+        |> save_global_solar(socket)
 
-      {:error, changeset} ->
-        {:noreply, put_notice(socket, :error, changeset_message(changeset))}
+      blank?(values.timezone) ->
+        {:noreply, put_notice(socket, :error, "Choose a timezone before saving.")}
+
+      true ->
+        values
+        |> edited_values(persisted)
+        |> save_global_solar(socket)
     end
   end
+
+  # The form's hook reports the browser's zone on mount. It is preselected only while no
+  # timezone is chosen (none saved, none picked in the form), and only when the app can
+  # compute with it.
+  def handle_event("browser_timezone", %{"timezone" => zone}, socket) when is_binary(zone) do
+    zone = String.trim(zone)
+
+    if blank?(socket.assigns.timezone) and zone != "" and Tzdata.zone_exists?(zone) do
+      {:noreply, assign(socket, timezone: zone, timezones: ConfigHelpers.timezone_options(zone))}
+    else
+      {:noreply, socket}
+    end
+  end
+
+  def handle_event("browser_timezone", _params, socket), do: {:noreply, socket}
 
   def handle_event(
         "geolocation_success",
@@ -180,6 +198,27 @@ defmodule HueworksWeb.GeneralConfigLive do
 
   def handle_info(_message, socket), do: {:noreply, socket}
 
+  defp save_global_solar(attrs, socket) do
+    case AppSettings.upsert_global(attrs) do
+      {:ok, app_setting} ->
+        {:noreply,
+         socket
+         |> assign(
+           latitude: ConfigHelpers.format_coord(app_setting.latitude),
+           longitude: ConfigHelpers.format_coord(app_setting.longitude),
+           timezone: app_setting.timezone,
+           default_transition_ms:
+             ConfigHelpers.format_integer(app_setting.default_transition_ms || 0),
+           scale_transition_by_brightness: app_setting.scale_transition_by_brightness == true,
+           timezones: ConfigHelpers.timezone_options(app_setting.timezone)
+         )
+         |> push_navigate(to: socket.assigns.exit_path)}
+
+      {:error, changeset} ->
+        {:noreply, put_notice(socket, :error, changeset_message(changeset))}
+    end
+  end
+
   defp form_values(params, assigns) do
     @form_fields
     |> Map.new(&{&1, Map.get(params, Atom.to_string(&1), Map.fetch!(assigns, &1))})
@@ -192,7 +231,7 @@ defmodule HueworksWeb.GeneralConfigLive do
     Map.merge(timing_values, %{
       latitude: ConfigHelpers.format_coord(app_setting.latitude),
       longitude: ConfigHelpers.format_coord(app_setting.longitude),
-      timezone: app_setting.timezone || "",
+      timezone: chosen_timezone(app_setting),
       default_transition_ms:
         ConfigHelpers.format_integer(
           app_setting.default_transition_ms || AppSettings.default_transition_ms()
@@ -201,6 +240,19 @@ defmodule HueworksWeb.GeneralConfigLive do
         transition_scaling_value(app_setting.scale_transition_by_brightness)
     })
   end
+
+  # Settings with no saved coordinates have no timezone chosen: the fallback struct and a row
+  # an integration save created (BH-CFG-7) both carry the configured default, which nobody
+  # picked.
+  defp chosen_timezone(%{latitude: latitude, longitude: longitude} = app_setting)
+       when not is_nil(latitude) and not is_nil(longitude),
+       do: app_setting.timezone || ""
+
+  defp chosen_timezone(_app_setting), do: ""
+
+  defp blank?(value), do: not is_binary(value) or String.trim(value) == ""
+
+  defp no_location?(values), do: blank?(values[:latitude]) and blank?(values[:longitude])
 
   defp edited_values(values, persisted) do
     values

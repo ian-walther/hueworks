@@ -5,17 +5,26 @@ defmodule Hueworks.Control.AreaSnapshot do
 
   alias Hueworks.Control.DesiredState
   alias Hueworks.Control.State, as: PhysicalState
+  alias Hueworks.Import.GroupCompleteness
   alias Hueworks.Repo
-  alias Hueworks.Schemas.{Group, GroupLight, Light}
+  alias Hueworks.Schemas.{Bridge, Group, GroupLight, Light}
 
+  # Lights and groups on a disabled bridge are left out: disabled means off, so nothing is
+  # planned or sent for them (`executor_dispatch_rejected ... :bridge_disabled` would repeat
+  # on every circadian tick). A group lives on one bridge, so leaving out the disabled
+  # bridge's groups keeps them from becoming dispatch candidates for the remaining members.
+  # Scene activation still writes their desired state.
   def load(area_id) when is_integer(area_id) do
     area_lights =
       Repo.all(
         from(l in Light,
-          where: l.area_id == ^area_id,
+          join: b in Bridge,
+          on: b.id == l.bridge_id,
+          where: l.area_id == ^area_id and b.enabled == true,
           select: %{
             id: l.id,
             bridge_id: l.bridge_id,
+            supports_brightness: l.supports_brightness,
             supports_color: l.supports_color,
             supports_temp: l.supports_temp,
             reported_min_kelvin: l.reported_min_kelvin,
@@ -56,24 +65,41 @@ defmodule Hueworks.Control.AreaSnapshot do
     groups =
       Repo.all(
         from(g in Group,
-          where: g.area_id == ^area_id,
-          select: %{id: g.id, bridge_id: g.bridge_id}
+          join: b in Bridge,
+          on: b.id == g.bridge_id,
+          where: g.area_id == ^area_id and b.enabled == true,
+          select: %{
+            id: g.id,
+            bridge_id: g.bridge_id,
+            metadata: g.metadata,
+            reported_min_kelvin: g.reported_min_kelvin,
+            reported_max_kelvin: g.reported_max_kelvin,
+            actual_min_kelvin: g.actual_min_kelvin,
+            actual_max_kelvin: g.actual_max_kelvin,
+            extended_min_kelvin: g.extended_min_kelvin,
+            extended_kelvin_range: g.extended_kelvin_range
+          }
         )
       )
+      # A bridge applies a group command to every real member, so a group with members
+      # HueWorks does not track is never a dispatch candidate.
+      |> Enum.filter(&GroupCompleteness.complete?(&1.metadata))
+
+    group_ids = Enum.map(groups, & &1.id)
 
     memberships =
       Repo.all(
         from(gl in GroupLight,
-          join: g in Group,
-          on: g.id == gl.group_id,
-          where: g.area_id == ^area_id,
-          select: {g.id, gl.light_id}
+          where: gl.group_id in ^group_ids,
+          select: {gl.group_id, gl.light_id}
         )
       )
 
     base =
       Enum.map(groups, fn group ->
-        %{id: group.id, bridge_id: group.bridge_id, lights: MapSet.new()}
+        group
+        |> Map.delete(:metadata)
+        |> Map.put(:lights, MapSet.new())
       end)
 
     Enum.reduce(memberships, base, fn {group_id, light_id}, acc ->

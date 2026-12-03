@@ -49,6 +49,7 @@ The executor runs planned actions and handles downstream timing.
 
 Rules:
 - Keep queueing, retries, convergence checks, and partial-failure behavior in the executor/control layer.
+- Dispatches run outside the executor process, in tasks under the executor's own supervisor, with at most one request in flight per bridge. Accepting a command never waits on a bridge, and one slow or unreachable bridge delays only its own commands.
 - Upstream callers may choose intent and enqueue policy, but should not own bridge dispatch sequencing.
 - Cross-bridge timing and no-popcorning behavior belongs here, not in scene builders or LiveViews.
 - Runtime traces should survive crossing queue/executor boundaries.
@@ -144,11 +145,12 @@ Rules:
 ### Preserve Manual Control Semantics
 
 Rules:
-- While a scene is active, manual `power` changes are allowed, but manual brightness and temperature changes are blocked.
+- While a scene is active, manual `power` changes are allowed, but manual brightness and temperature changes are blocked. An `on` that carries a level, sent to a target with a light that is not already on, is applied as a power-on through the scene and its level is dropped; sent only to lights that are already on, it is refused.
 - While a scene is active, manual `on` restores the light to the current scene-component state.
-- While a scene is active, manual `off` stays sticky within that active scene.
+- While a scene is active, manual `off` stays sticky within that active scene until a scene is activated. Activating a scene clears manual power overrides, and that includes activating the scene that is already active.
 - Scene changes and scene deactivation clear old manual power retention.
-- When no scene is active, manual `on` uses the centralized fallback baseline, and manual brightness/temperature changes are allowed.
+- When no scene is active, manual `on` brings a light that is off to the centralized fallback baseline and leaves a light that is already on alone, and manual brightness/temperature/color changes are allowed. A level or color sent to a light that is off switches it on, taking what was not sent from the baseline; sent to a light that is already on, it changes only what was sent. "Already on" means the desired state says `power: :on`, or it says nothing about power and the observed state says on.
+- Each target light is commanded under its own Area, whatever Area the caller names (a group's members placed elsewhere follow their own Area's scene). Within an Area with an active scene, only the lights the scene covers follow it; a light it does not cover (one that joined the Area after the scene was last saved) takes the no-scene rules. A light no scene can drive (a disabled light or a linked duplicate) counts with the covered lights there: it stays in the scene's hands, so it does not unlock a group whose other placed members are covered, and the scene stores nothing for it.
 - UI controls, Pico controls, Home Assistant, HomeKit, and future manual entry points should share the same semantic path even when their target-selection UX differs.
 
 ### Treat Groups As Optimization Projections
@@ -156,7 +158,7 @@ Rules:
 Rules:
 - Groups are optimization units for command planning and dispatch.
 - Member lights are the source of truth for observation.
-- Group UI state should be a projection from member-light state unless a bridge-reported group state is explicitly being shown as bridge metadata.
+- A group's state is the bridge's group report, refreshed from member reports, with member-light state as the fallback when the bridge has not reported the group.
 - Do not let group records become a second independent light-state model.
 - Do not model trigger-only bridge resources, such as Caseta programmed buttons, as controllable groups. Represent external scene triggers through their integration mapping instead.
 

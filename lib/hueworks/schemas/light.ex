@@ -19,6 +19,7 @@ defmodule Hueworks.Schemas.Light do
     field(:extended_min_kelvin, :integer)
     field(:extended_kelvin_range, :boolean, default: false)
     field(:supports_color, :boolean, default: false)
+    field(:supports_brightness, :boolean, default: true)
     field(:supports_temp, :boolean, default: false)
     field(:enabled, :boolean, default: true)
     field(:ha_export_mode, Ecto.Enum, values: [:none, :switch, :light], default: :none)
@@ -47,6 +48,7 @@ defmodule Hueworks.Schemas.Light do
       :extended_min_kelvin,
       :extended_kelvin_range,
       :supports_color,
+      :supports_brightness,
       :supports_temp,
       :enabled,
       :ha_export_mode,
@@ -65,6 +67,7 @@ defmodule Hueworks.Schemas.Light do
       end
     end)
     |> validate_actual_kelvin_source()
+    |> Hueworks.Schemas.KelvinCalibration.validate()
     |> unique_constraint([:bridge_id, :source_id])
   end
 

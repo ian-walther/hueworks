@@ -65,4 +65,14 @@ defmodule HueworksWeb.LightStateEditorLive.PreviewTest do
     assert Preview.error_message({:invalid_sun_event_order, [:sunset, :sunrise]}) ==
              "Preview unavailable: sunrise and sunset are out of order for this date."
   end
+
+  test "error messages read a zero-width ramp and field errors in plain words" do
+    assert Preview.error_message({:zero_width_brightness_ramp, :sunrise}) ==
+             "Preview unavailable: set at least one brightness ramp above zero."
+
+    assert Preview.error_message([
+             {"brightness_mode_time_light", "set at least one brightness ramp above zero"}
+           ]) ==
+             "Preview unavailable: brightness mode time light set at least one brightness ramp above zero."
+  end
 end

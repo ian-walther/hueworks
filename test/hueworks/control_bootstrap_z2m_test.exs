@@ -193,6 +193,34 @@ defmodule Hueworks.Control.Bootstrap.Z2MTest do
     restore_app_env(:hueworks, :z2m_bootstrap_tortoise_supervisor_module, original_supervisor)
   end
 
+  test "bootstrap ignores a zero-length payload and keeps collecting" do
+    Application.put_env(
+      :hueworks,
+      :z2m_bootstrap_tortoise_supervisor_module,
+      __MODULE__.EmptyPayloadSupervisorStub
+    )
+
+    bridge =
+      insert_bridge!(%{
+        type: :z2m,
+        name: "Z2M Cleared",
+        host: "10.0.0.82",
+        credentials: %{"base_topic" => "zigbee2mqtt", "broker_port" => 1883},
+        enabled: true
+      })
+
+    light =
+      Repo.insert!(%Light{
+        name: "Cleared Strip",
+        source: :z2m,
+        source_id: "cleared_strip",
+        bridge_id: bridge.id
+      })
+
+    assert :ok == Z2M.run()
+    assert State.get(:light, light.id) == %{power: :on}
+  end
+
   test "bootstrap keeps individual member states when group state arrives later" do
     original_supervisor =
       Application.get_env(:hueworks, :z2m_bootstrap_tortoise_supervisor_module)
@@ -391,6 +419,32 @@ defmodule Hueworks.Control.Bootstrap.Z2MTest do
         )
 
       {:ok, worker}
+    end
+  end
+
+  defmodule EmptyPayloadSupervisorStub do
+    def start_child(supervisor, opts) when is_pid(supervisor) and is_list(opts) do
+      {handler_module, [owner]} = Keyword.fetch!(opts, :handler)
+      [{topic_filter, _qos}] = Keyword.fetch!(opts, :subscriptions)
+
+      DynamicSupervisor.start_child(
+        supervisor,
+        {Task,
+         fn ->
+           {:ok, handler_state} = handler_module.init([owner])
+           {:ok, _handler_state} = handler_module.subscription(:up, topic_filter, handler_state)
+           Process.sleep(10)
+           send(owner, {:z2m_bootstrap_msg, ["zigbee2mqtt", "cleared_strip"], nil})
+           send(owner, {:z2m_bootstrap_msg, ["zigbee2mqtt", "cleared_strip"], ""})
+
+           send(
+             owner,
+             {:z2m_bootstrap_msg, ["zigbee2mqtt", "cleared_strip"], ~s({"state":"ON"})}
+           )
+
+           Process.sleep(:infinity)
+         end}
+      )
     end
   end
 

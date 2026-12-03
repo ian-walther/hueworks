@@ -6,7 +6,7 @@ defmodule Hueworks.Onboarding.AreaDesign do
   entity placement remains authored HueWorks configuration and is never changed here.
   """
 
-  alias Hueworks.{Areas, Bridges, ExternalSpaces, Repo}
+  alias Hueworks.{Areas, Bridges, ExternalSpaces, Repo, Util}
   alias Hueworks.Import.Normalize
   alias Hueworks.Schemas.{Bridge, BridgeImport, ExternalSpace}
 
@@ -83,12 +83,20 @@ defmodule Hueworks.Onboarding.AreaDesign do
       when is_binary(floor_external_id) do
     Repo.transaction(fn ->
       floor = require_space!(bridge, "ha_floor", floor_external_id)
+      floor_area_id = floor |> mapped_area() |> area_id()
       ignore!(floor)
 
+      # A child still mapped to the Area the Floor was combined into gets its own Area; a
+      # child mapped elsewhere keeps that mapping, which makes a repeated call a no-op.
       bridge
       |> child_spaces(floor)
       |> Enum.map(fn child ->
-        area = mapped_area(child) || create_area!(%{name: child.name})
+        area =
+          case mapped_area(child) do
+            %{id: id} = mapped when id != floor_area_id -> mapped
+            _ -> find_or_create_area!(%{name: child.name})
+          end
+
         put_mapping!(child, area.id)
         area
       end)
@@ -110,7 +118,20 @@ defmodule Hueworks.Onboarding.AreaDesign do
       when is_binary(kind) and is_binary(external_id) and is_map(attrs) do
     Repo.transaction(fn ->
       space = require_space!(bridge, kind, external_id)
-      area = mapped_area(space) || create_area!(attrs)
+
+      # Reusing an already-mapped Area of the requested name is what keeps a double submit
+      # from creating two Areas; a mapping to any other Area is replaced.
+      area =
+        case mapped_area(space) do
+          %{} = mapped ->
+            if same_area_name?(mapped.name, area_name(attrs)),
+              do: mapped,
+              else: create_area!(attrs)
+
+          nil ->
+            create_area!(attrs)
+        end
+
       put_mapping!(space, area.id)
       resolve_parent_if_complete!(bridge, space)
       area
@@ -145,13 +166,32 @@ defmodule Hueworks.Onboarding.AreaDesign do
     Areas.get_area(area_id) || Repo.rollback(:area_not_found)
   end
 
-  defp destination_area!(attrs), do: create_area!(attrs)
+  defp destination_area!(attrs), do: find_or_create_area!(attrs)
 
   defp mapped_area(%ExternalSpace{} = space) do
     case ExternalSpaces.mapped_area_id(space.bridge_id, space.kind, space.external_id) do
       area_id when is_integer(area_id) -> Areas.get_area(area_id)
       nil -> nil
     end
+  end
+
+  defp area_id(%{id: id}), do: id
+  defp area_id(_area), do: nil
+
+  defp area_name(attrs), do: Map.get(attrs, :name) || Map.get(attrs, "name")
+
+  defp same_area_name?(left, right) do
+    Util.normalize_area_name(left) != nil and
+      Util.normalize_area_name(left) == Util.normalize_area_name(right)
+  end
+
+  # The Floor buttons map a space to an existing Area that already has the requested name
+  # (the import's "Create area" rule) instead of refusing the whole Floor on one clash.
+  defp find_or_create_area!(attrs) do
+    attrs
+    |> area_name()
+    |> Areas.get_area_by_name()
+    |> Kernel.||(create_area!(attrs))
   end
 
   defp create_area!(attrs) do

@@ -12,9 +12,10 @@ defmodule Hueworks.Picos.Bindings do
 
   @five_button_preset "overhead_lamps_all_toggle"
 
-  def assign_button_binding(%PicoDevice{} = device, button_source_id, attrs)
+  def assign_button_binding(%PicoDevice{id: device_id}, button_source_id, attrs)
       when is_binary(button_source_id) and is_map(attrs) do
-    with area_id when is_integer(area_id) <- device.area_id,
+    with %PicoDevice{} = device <- Repo.get(PicoDevice, device_id) || {:error, :device_not_found},
+         area_id when is_integer(area_id) <- device.area_id,
          {:ok, action_type} <- binding_action_type(attrs["action"]),
          {:ok, action_config} <- binding_action_config(device, attrs) do
       case Repo.one(
@@ -41,19 +42,26 @@ defmodule Hueworks.Picos.Bindings do
   end
 
   def clear_button_binding(%PicoButton{} = button) do
-    button
-    |> Ecto.Changeset.change(%{
-      action_type: nil,
-      enabled: true
-    })
-    |> Ecto.Changeset.put_embed(:action_config, nil)
-    |> Repo.update()
+    case Repo.get(PicoButton, button.id) do
+      nil ->
+        {:error, missing_button_reason(button)}
+
+      stored ->
+        stored
+        |> Ecto.Changeset.change(%{
+          action_type: nil,
+          enabled: true
+        })
+        |> Ecto.Changeset.put_embed(:action_config, nil)
+        |> Repo.update()
+    end
   end
 
-  def save_five_button_preset(%PicoDevice{} = device, attrs) when is_map(attrs) do
-    device = Repo.preload(device, buttons: from(pb in PicoButton, order_by: [asc: pb.slot_index]))
-
-    with :ok <- validate_five_button_device(device),
+  def save_five_button_preset(%PicoDevice{id: device_id}, attrs) when is_map(attrs) do
+    with %PicoDevice{} = device <- Repo.get(PicoDevice, device_id) || {:error, :device_not_found},
+         device =
+           Repo.preload(device, buttons: from(pb in PicoButton, order_by: [asc: pb.slot_index])),
+         :ok <- validate_five_button_device(device),
          area_id when is_integer(area_id) <- device.area_id do
       primary =
         Targets.expand_area_targets(
@@ -201,6 +209,13 @@ defmodule Hueworks.Picos.Bindings do
   end
 
   defp binding_action_config(_device, _attrs), do: {:error, :missing_target}
+
+  # A button row is removed with its Pico (a sync, "Delete entities", "Delete bridge").
+  defp missing_button_reason(%PicoButton{pico_device_id: device_id}) do
+    if is_integer(device_id) and Repo.exists?(from(pd in PicoDevice, where: pd.id == ^device_id)),
+      do: :button_not_found,
+      else: :device_not_found
+  end
 
   defp validate_five_button_device(%PicoDevice{hardware_profile: "5_button", buttons: buttons}) do
     if length(buttons) == 5, do: :ok, else: {:error, :invalid_button_layout}

@@ -1,0 +1,60 @@
+# Bug Hunt Manual Checks
+
+Checks that tests cannot make: a browser, a real bridge or bulb, a release or container. They come from the three fix runs (commits `ccad8db..6c48083`, `ba01d08..349b031`, and `4024117..d53467b`) and the two fixes made singly on 2026-12-02 (BH-SCN-12 and BH-EXE-2), all verified by tests and by reading only. Delete a line when the check has been made. A check that fails becomes a finding in [the findings](01-findings.md).
+
+## One Thing To Settle First
+
+- On 2026-11-29 at about 23:12 local time, during the fix run, the development application was started by mistake for a few seconds (`mix run` with no `MIX_ENV`), against `hueworks_dev.db`. File times show no database write and no change under `data/homekit/`. Not ruled out: event-stream connections to the bridges in the development database, and one circadian tick sending commands to real lights if that database has an active scene and the bridges were reachable from the Mac. Home Assistant's history for light changes at that minute would settle it.
+
+## Do Once After Pulling These Fixes
+
+- Rebuild the MCP adapter and restart its client: `npm --prefix mcp run build`. `mcp/dist` is not tracked, so a registered adapter runs the old code until then (BH-API-4, BH-API-5).
+- Rebuild the browser assets (`mix assets.build`). The confirmation prompts (BH-DOC-1) and the timezone preselect (BH-WEB4-7) are in the bundle.
+- If a database has already run migration `20261129120000_add_supports_brightness` as the first fix run wrote it, its Lutron rows keep that version's backfill (BH-BRG-8 edited the migration in place): roll it back and up again, or reimport the Lutron bridge. No database is known to have run it.
+- If the database may hold Pico five-button presets from before 2026-04, count them: `SELECT COUNT(*) FROM pico_buttons WHERE json_array_length(action_config, '$.light_ids') > 0;`. Those are the rows BH-PIC-3 and BH-PIC-8 are about.
+
+## In A Browser
+
+- Destructive buttons ask first (BH-DOC-1): in the light-state editor, edit a field and press Back; expect the unsaved-changes prompt, and Cancel keeps the page. On Config > Integrations, "Reset pairing" asks, and Cancel does nothing.
+- The Lights page on a large install (BH-WEB1-7): cards, sliders (drag one while that light reports), edit buttons, and toggles all work.
+- The production build from a phone, by LAN address and by `<host>.local`: pages respond (BH-DOC-5).
+- Guided setup: save a Home Assistant bridge, let it forward to `/setup/areas`, press Back; expect `/setup` with no second fetch, and a second Back leaves setup (BH-WEB3-11).
+- General on a fresh install preselects the browser's timezone; an install with a saved zone keeps it (BH-WEB4-7). Clearing "Default Transition (ms)" shows a field error (BH-CFG-1). A value above 86400000 is refused (BH-HAX-10).
+- Config > Integrations: a HomeKit bridge name such as "Küche" is refused in words (BH-HK-2, BH-HK-3); a discovery prefix with `+`, `#`, or an empty level is refused (BH-HAX-13); a bad timezone is refused on save (BH-WEB4-6).
+- Import and reimport reviews: the "Not imported" list and its reasons (BH-IMPN-6, BH-IMPN-7, BH-IMPN-8, BH-IMPF-13); the empty-import callout and its "Try again" (BH-WEB3-10); "Check all" keeping each row's choice (BH-IMPI-2); the out-of-date message for a deleted Area (BH-IMPI-5); the two identity notes and the "Same light" and "Same group" choices (BH-IMPR-2); Pico lines in the destructive confirmation (BH-IMPR-7).
+- Areas page: the notices for a refused create, rename, and delete, the modal staying open with the typed name (BH-WEB1-3, BH-MIG-1), and the refusal when a Presence Input is followed by scenes (BH-SCN-8).
+- Scene editor: the two refusal messages, the "Select presence input" choice, and Follow Presence staying selected on a row whose input is gone (BH-WEB2-1, BH-WEB2-5); the "24 hours or less" notice (BH-HAX-10); the sunset-offset refusal (BH-WEB2-4).
+- Lights editor: an inverted or non-positive calibration is refused in words (BH-BRG-3).
+- Pico pages: "This Pico no longer exists." and the fall back to the list when a Pico is removed in another tab (BH-WEB4-1, BH-WEB4-2, BH-WEB4-3).
+- A bridge room name longer than 120 characters imports cut to 120, while the review still shows the full name (BH-WEB2-7).
+- After a level is sent to an off light from Home Assistant or the Lights page, what Home Assistant and the card show before the bulb reports (BH-SCN-5, BH-SCN-6, BH-SCN-7, BH-PAR-5). A slider moved on an off light or group shows it on at once, on the Lights and Control pages (BH-SCN-9).
+
+- Control page: an Area's "All On" and "All Off" switch that Area's own lights when one of its groups has members in another Area (BH-SCN-2). A group that spans two Areas, one with an active scene, takes a level only on the lights the scene does not cover (BH-SCN-1, BH-SCN-2).
+- Scene editor: a light that moved Area, was disabled, or was linked as a duplicate shows "Inactive" with its reason, and a save that drops a moved light says "Removed from this scene because they are now in another Area" (BH-WEB2-6). A light that moves to another Area in a second tab while the editor is open is named in that notice too, and its row goes (BH-WEB2-13).
+- Light-state editor: each refused save reads as a sentence, and a taken name reads "name is already used by another light state" (BH-WEB2-8).
+- Reimport review: delete an Area in another tab, apply, and see the rebuilt review neither prefill nor offer that Area (BH-WEB3-12).
+- Pico settings page: pressing a button on a different Pico changes nothing on the page (BH-WEB4-10).
+- Config > Integrations: after a save that changes an export setting the badge turns "Connected" by itself, and it follows a broker that goes away (BH-WEB4-11). The HomeKit accessory count matches what Apple Home shows (BH-HK-10).
+- Lights and Control pages, in an Area whose active scene covers one light and not another (add a light to the Area after saving the scene): the uncovered light keeps its sliders on the Lights page and its "Control" button on the Control page, and the covered light's are disabled or absent. A group follows the same rule (BH-WEB1-9). A group with one covered member and one disabled member stays locked, and switching it off and on from its card works, with the card changing once the bridge reports (BH-SCN-12).
+- Control page: with the page open, delete an Area in another tab and press "All On" for it. The notice reads "Area not switched: its lights are no longer in an Area. Reload the page." (BH-SCN-11).
+- Reimport review, on an "Identity needs review" item: the "Delete old light" choice, the note under the item, and the destructive confirmation that lists the old light with its scene, group, and Pico dependents (BH-IMPR-9). A stored light whose device was renamed onto a freed ID is not listed under Removed (BH-IMPR-11).
+
+## On Real Hardware Or Services
+
+- Commands with every bridge reachable (BH-EXE-2 moved each bridge request out of the executor process): a scene with many lights lands as it did before, a slider drag is no worse, and a Pico press is as quick. The log has no new `executor_retry_exhausted`, `executor_dispatch_rejected`, `executor_dispatch_timeout`, or `executor_enqueue_failed` warnings. A scene that spans two bridges changes both bridges' lights together. The `mix hardware_smoke` scenarios pass.
+- Commands with one bridge unplugged from the network (BH-EXE-2): lights on the other bridges still answer at once from the Lights page, a Pico, and HomeKit, and no page crashes or reloads. The log shows retries and `executor_retry_exhausted` for the unplugged bridge only. Plug the bridge back in: its lights take the next command.
+- Hue: a quiet event stream left over a night shows no growing number of processes linked to its connection (BH-OBS-20). The connection Test still passes for a paired bridge on current firmware (BH-IMPF-2 relies on `ipaddress`, `linkbutton`, or `whitelist` in the full config). The event stream is not cut in a loop while healthy and quiet (the idle limit is 5 minutes; BH-OBS-13), reconnects after a power cut, and reports a removed key. A group's startup power matches the bridge's `any_on` (BH-OBS-17). A third-party lamp with no capabilities block imports with the right color support (BH-IMPF-12).
+- Home Assistant: the stream's ping and pong (BH-OBS-14); group commands still converge now that a group report no longer fans out to members (BH-OBS-12); after Reconnect, a stream that was backing off picks the new credentials up within a minute (BH-OBS-6); no websocket is left open after each inventory refresh (BH-WEB3-9); deleting an active scene clears the selector and the scene (BH-WEB1-1).
+- Caseta: the keepalive ping URL is answered on a connection holding subscriptions, and a half-open socket after a power cut is noticed (BH-OBS-15); "Sync Picos" subscribes new buttons (BH-PIC-5). A bridge with no Picos imports and syncs (BH-PIC-7; the reply with no body that its fix relies on is from knowledge, not a capture). An RA3 or HomeWorks dimmed zone sent 30% goes to 30% (BH-BRG-8).
+- Zigbee2MQTT: repeated broker refusals no longer take the MQTT application or the node down in a release (BH-OBS-1), and with a rotated broker password the gaps between attempts in the log grow (BH-OBS-19). An extended-range RGB and white light sent a color reads back as that color, and sent an extended white reads back as that Kelvin: this depends on the light echoing the xy it was sent to within 0.01 (BH-OBS-22, BH-OBS-24). A light with extended range on, no calibration, and a reported minimum above 2700 K is sent mixed color between 2700 K and its minimum (BH-BRG-7); the presumption that such a light stops at its minimum was not verified.
+- HomeKit: on the first start after upgrading, a paired install writes `identity.json` with the setup code Config > Integrations showed before, and Apple Home stays paired (BH-HK-7). An exposed entity whose name was longer than 64 characters is republished once and still works (BH-HK-5). A renamed bridge is found again (BH-HK-2). "Set the lamp to 60%" for an off lamp under a circadian scene is acknowledged and the lamp comes on at the scene's level (BH-HK-6).
+- MQTT broker: retain a scene command, restart HueWorks, and see that it is not applied (BH-HAX-15). Then restart the broker while HueWorks stays up, with a command retained on a scene topic, and see that the scene is not activated when the export reconnects (BH-HAX-17; its fix relies on the order of two messages from the MQTT library). Change the discovery prefix and see the old entities leave Home Assistant (BH-HAX-14).
+- A group with no Area of its own, exported to Home Assistant and HomeKit: a command from either switches its members that have an Area (BH-SCN-10).
+- HomeKit, in an Area whose active scene does not cover one light: a Brightness write to that light from the Home app is applied and the slider stays (BH-HK-11). On a fresh install, the setup code Config > Integrations shows is the one Apple Home accepts (BH-HK-12).
+- MQTT broker: a client that is turned away a second or more after each login (two installs sharing a client ID) backs off up to the ceiling instead of retrying at a flat rate, for the Zigbee2MQTT stream and for the Home Assistant export (BH-OBS-25; the export's half has no test).
+
+## In A Release Or Container
+
+- `docker build` from a checkout with files under `priv/credentials/caseta/` leaves the release's `priv/credentials` absent (BH-DOC-4).
+- A restart loop on a failing migration keeps the pre-upgrade snapshot (BH-CFG-2). An interrupted migration leaves `<database>.migrating` beside the database and the next start reuses that run's snapshot; a start after a restore, or with a damaged snapshot, takes a new one (BH-CFG-8). `test/docker_start_test.sh` has not been run since either fix run.
+- New timezone rules now reach an install only through a `tzdata` update in `mix.lock` before a release (BH-BOOT-4). Say so in release notes.

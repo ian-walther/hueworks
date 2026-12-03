@@ -97,7 +97,7 @@ defmodule Hueworks.CircadianIntegrationTest do
       Jason.encode!(%{
         "state" => "ON",
         "brightness" => 254,
-        "color_mode" => "color_temp",
+        "color_mode" => "xy",
         "color" => %{"x" => x, "y" => y},
         "color_temp_kelvin" => 3479
       })
@@ -730,12 +730,12 @@ defmodule Hueworks.CircadianIntegrationTest do
     %{area: area, scene: scene, solo_hue: solo_hue, hue_group: hue_group, z2m_group: z2m_group} =
       fixture
 
-    disable_bridges_for_refresh!([solo_hue.bridge_id, hue_group.bridge_id, z2m_group.bridge_id])
-
     {:ok, _} = ActiveScenes.set_active(scene)
     result = apply_scene_at(scene, "2026-03-31 05:00:00")
     actions = Planner.plan_area(area.id, result.intent_diff)
     desired = find_action_desired!(actions, :group, z2m_group.id)
+
+    disable_bridges_for_refresh!([solo_hue.bridge_id, hue_group.bridge_id, z2m_group.bridge_id])
 
     {:ok, view, _html} = live(conn, "/lights")
 

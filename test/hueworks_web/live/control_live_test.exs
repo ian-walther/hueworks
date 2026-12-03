@@ -6,8 +6,9 @@ defmodule HueworksWeb.ControlLiveTest do
 
   alias Hueworks.Repo
   alias Hueworks.Control.DesiredState
+  alias Hueworks.Control.ManualBaseline
   alias Hueworks.Control.State
-  alias Hueworks.Schemas.{ActiveScene, Group, GroupLight, Light, Area}
+  alias Hueworks.Schemas.{ActiveScene, Group, GroupLight, Light, LightState, Area}
   alias Hueworks.Scenes
 
   setup do
@@ -211,6 +212,13 @@ defmodule HueworksWeb.ControlLiveTest do
       })
 
     {:ok, scene} = Scenes.create_scene(%{name: "Chill", area_id: area.id})
+    {:ok, light_state} = Scenes.create_manual_light_state("Chill Level", %{"brightness" => "50"})
+
+    # The scene covers the light, so it owns the light's levels while active.
+    {:ok, _components} =
+      Scenes.replace_scene_components(scene, [
+        %{name: "Chill", light_ids: [light.id], light_state_id: to_string(light_state.id)}
+      ])
 
     {:ok, view, _html} = live(conn, "/control")
 
@@ -237,7 +245,10 @@ defmodule HueworksWeb.ControlLiveTest do
         "level" => "42"
       })
 
-    assert DesiredState.get(:light, light.id) == %{brightness: 42}
+    # A level sent to a light that is not on switches it on, taking the rest from the
+    # manual baseline (BH-SCN-5, BH-SCN-7).
+    assert DesiredState.get(:light, light.id) ==
+             Map.put(ManualBaseline.power_on_state(), :brightness, 42)
 
     view
     |> element("button[phx-click='close_light_control']")
@@ -272,6 +283,13 @@ defmodule HueworksWeb.ControlLiveTest do
 
     insert_group_light(group, light)
     {:ok, scene} = Scenes.create_scene(%{name: "Chill", area_id: area.id})
+    {:ok, light_state} = Scenes.create_manual_light_state("Chill Level", %{"brightness" => "50"})
+
+    # The scene covers the group's member, so it owns the group's levels while active.
+    {:ok, _components} =
+      Scenes.replace_scene_components(scene, [
+        %{name: "Chill", light_ids: [light.id], light_state_id: to_string(light_state.id)}
+      ])
 
     {:ok, view, _html} = live(conn, "/control")
 
@@ -298,7 +316,8 @@ defmodule HueworksWeb.ControlLiveTest do
         "level" => "38"
       })
 
-    assert DesiredState.get(:light, light.id) == %{brightness: 38}
+    assert DesiredState.get(:light, light.id) ==
+             Map.put(ManualBaseline.power_on_state(), :brightness, 38)
 
     {:ok, _active} = Hueworks.ActiveScenes.set_active(scene)
 
@@ -398,16 +417,21 @@ defmodule HueworksWeb.ControlLiveTest do
       held_lamp = insert_light(area, bridge, %{name: "Held Lamp"})
       manual_lamp = insert_light(area, bridge, %{name: "Manual Lamp"})
 
-      # A zero-width ramp fails the calculation on any date.
-      {:ok, held} =
-        Scenes.create_light_state("Unavailable", :circadian, %{
-          "override_sunrise_timing" => true,
-          "override_sunset_timing" => true,
-          "sunrise_time" => "06:00:00",
-          "sunset_time" => "18:00:00",
-          "brightness_mode" => "linear",
-          "brightness_mode_time_dark" => 0,
-          "brightness_mode_time_light" => 0
+      # A zero-width ramp fails the calculation on any date. Saving one is refused, so
+      # the row is inserted directly, as a database saved before that refusal holds it.
+      held =
+        Repo.insert!(%LightState{
+          name: "Unavailable",
+          type: :circadian,
+          config: %LightState.Config{
+            override_sunrise_timing: true,
+            override_sunset_timing: true,
+            sunrise_time: "06:00:00",
+            sunset_time: "18:00:00",
+            brightness_mode: :linear,
+            brightness_mode_time_dark: 0,
+            brightness_mode_time_light: 0
+          }
         })
 
       {:ok, manual} =

@@ -24,8 +24,10 @@ defmodule HueworksWeb.Plugs.ApiAuth do
   end
 
   defp valid_bearer_token?(conn) do
+    # The scheme name is case-insensitive (RFC 9110 section 11.1); the token is not.
     with [authorization] <- get_req_header(conn, "authorization"),
-         "Bearer " <> supplied_token <- authorization,
+         [scheme, supplied_token] <- String.split(authorization, " ", parts: 2),
+         "bearer" <- String.downcase(scheme),
          expected_token when is_binary(expected_token) <- AppSettings.api_token(),
          true <- byte_size(expected_token) == byte_size(supplied_token) do
       Plug.Crypto.secure_compare(expected_token, supplied_token)

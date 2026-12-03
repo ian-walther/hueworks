@@ -32,4 +32,16 @@ defmodule Hueworks.ControlZ2MTopologyTest do
       assert Z2MTopology.entity_from_topic(["other", "Kitchen Strip"], ["zigbee2mqtt"]) == nil
     end
   end
+
+  describe "base_levels/1" do
+    test "keeps a leading separator, as the broker delivers it" do
+      base = Z2MTopology.base_levels("/zigbee2mqtt")
+      assert base == ["", "zigbee2mqtt"]
+
+      assert Z2MTopology.entity_from_topic(String.split("/zigbee2mqtt/porch", "/"), base) ==
+               "porch"
+
+      assert Z2MTopology.entity_from_topic(["zigbee2mqtt", "porch"], base) == nil
+    end
+  end
 end

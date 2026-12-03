@@ -25,8 +25,8 @@ defmodule Hueworks.Control.Bootstrap.Hue do
 
       with {:ok, light_states} <- fetch_hue_endpoint(bridge.host, key, "/lights", get),
            {:ok, group_states} <- fetch_hue_endpoint(bridge.host, key, "/groups", get) do
-        hydrate(light_states, lights, :light, "state")
-        hydrate(group_states, groups, :group, "action")
+        hydrate(light_states, lights, :light, &StateParser.hue_v1_state(&1, "state"))
+        hydrate(group_states, groups, :group, &group_state/1)
         :ok
       end
     else
@@ -35,12 +35,26 @@ defmodule Hueworks.Control.Bootstrap.Hue do
     end
   end
 
-  defp hydrate(states, observations, type, state_key) do
+  defp hydrate(states, observations, type, parse) do
     Enum.each(states, fn {id, resource} ->
       if entry = Map.get(observations, to_string(id)) do
-        Observations.put(type, entry, StateParser.hue_v1_state(resource, state_key))
+        Observations.put(type, entry, parse.(resource))
       end
     end)
+  end
+
+  # A v1 group's "action" is the last command sent to the group as a whole; its
+  # "state.any_on" is whether any of its lamps is on now. Levels exist only in "action".
+  defp group_state(resource) do
+    parsed = StateParser.hue_v1_state(resource, "action")
+
+    case resource do
+      %{"state" => %{"any_on" => any_on}} when is_boolean(any_on) ->
+        Map.merge(parsed, StateParser.power_map(any_on))
+
+      _ ->
+        parsed
+    end
   end
 
   defp fetch_hue_endpoint(host, api_key, endpoint, get) do

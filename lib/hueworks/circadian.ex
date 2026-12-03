@@ -80,14 +80,21 @@ defmodule Hueworks.Circadian do
   end
 
   @doc """
-  True when the effective events cannot form a day on the local date. Failing to
-  calculate an event is not an ordering problem, so it reports false.
+  True when the effective events cannot form a day on the local date: they are out of
+  order, or, laid end to end with the neighboring days, they leave the profile with no
+  sunrise or sunset to evaluate against at one of the date's events (a sunset offset that
+  pushes sunset past the next solar midnight). Failing to calculate an event is not an
+  ordering problem, so it reports false.
   """
   @spec invalid_event_order?(map(), map(), Date.t()) :: boolean()
   def invalid_event_order?(config, solar_config, %Date{} = date) do
     with {:ok, inputs} <- prepare(config, solar_config),
-         {:ok, _events} <- collect_ok(@curves, &day_events(inputs, date, &1)) do
-      false
+         {:ok, events} <- collect_ok(@curves, &day_events(inputs, date, &1)) do
+      events
+      |> List.flatten()
+      |> Enum.any?(fn {_event, dt} ->
+        evaluate(inputs, dt) == {:error, :no_adjacent_sun_event}
+      end)
     else
       {:error, {:invalid_sun_event_order, _order}} -> true
       {:error, _reason} -> false
@@ -180,12 +187,54 @@ defmodule Hueworks.Circadian do
         time -> combine_local_time(date, time, inputs.timezone)
       end
 
-    with {:ok, datetime} <- base do
-      datetime
-      |> DateTime.add(event.offset, :second)
-      |> clamp_time(date, event.min, event.max, inputs.timezone)
+    case base do
+      {:ok, datetime} ->
+        datetime
+        |> DateTime.add(event.offset, :second)
+        |> clamp_time(date, event.min, event.max, inputs.timezone)
+
+      {:error, {:sun_event_unavailable, ^name, ^date}} = error ->
+        polar_bound_event(inputs, date, name, event, error)
+
+      error ->
+        error
     end
   end
+
+  # A day with no astronomical event takes the bound ordinary clamping approaches as the
+  # season closes in: while the sun does not set, the earliest sunrise and the latest
+  # sunset allowed; while it does not rise, the latest sunrise and the earliest sunset.
+  # With that bound unset the day fails as before.
+  defp polar_bound_event(inputs, date, name, event, error) do
+    with {:ok, solar_noon} <- solar_noon(inputs, date),
+         bound when is_binary(bound) <-
+           polar_bound(name, midnight_sun?(inputs, solar_noon), event),
+         {:ok, datetime} <- combine_local_time(date, bound, inputs.timezone) do
+      {:ok, datetime}
+    else
+      _ -> error
+    end
+  end
+
+  defp midnight_sun?(inputs, solar_noon) do
+    declination =
+      solar_noon
+      |> DateTime.to_unix(:millisecond)
+      |> Solarex.Sun.century()
+      |> Solarex.Sun.declination()
+
+    inputs.latitude * declination > 0
+  end
+
+  defp polar_bound(:sunrise, true, event), do: event.min
+  defp polar_bound(:sunset, true, event), do: event.max
+  defp polar_bound(:sunrise, false, event), do: event.max
+  defp polar_bound(:sunset, false, event), do: event.min
+
+  # Each local day anchors its midnight 12 hours before its noon, whatever the UTC clock
+  # says, so consecutive days never disagree about which side of noon it falls on. The
+  # three-day schedule supplies the following midnight.
+  @half_day_seconds 12 * 3600
 
   defp noon_and_midnight(inputs, date, sunrise, sunset) do
     if Timing.constrained?(inputs.timing) do
@@ -193,23 +242,17 @@ defmodule Hueworks.Circadian do
 
       if DateTime.compare(sunset, sunrise) == :gt do
         noon = DateTime.add(sunrise, round(middle_seconds), :second)
-        midnight = DateTime.add(noon, midnight_offset_seconds(noon), :second)
-        {:ok, noon, midnight}
+        {:ok, noon, DateTime.add(noon, -@half_day_seconds, :second)}
       else
         midnight = DateTime.add(sunset, round(middle_seconds), :second)
-        noon = DateTime.add(midnight, midnight_offset_seconds(midnight), :second)
-        {:ok, noon, midnight}
+        {:ok, DateTime.add(midnight, @half_day_seconds, :second), midnight}
       end
     else
       with {:ok, noon} <- solar_event(inputs, date, :noon) do
-        midnight = DateTime.add(noon, midnight_offset_seconds(noon), :second)
-        {:ok, noon, midnight}
+        {:ok, noon, DateTime.add(noon, -@half_day_seconds, :second)}
       end
     end
   end
-
-  defp midnight_offset_seconds(%DateTime{hour: hour}) when hour < 12, do: 12 * 3600
-  defp midnight_offset_seconds(_datetime), do: -12 * 3600
 
   defp validate_sun_event_order(events) do
     order =

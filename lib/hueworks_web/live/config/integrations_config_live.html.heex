@@ -14,12 +14,14 @@
         </div>
         <span class={[
           "hw-status-badge",
-          (@ha_export_scenes_enabled or @ha_export_area_selects_enabled or @ha_export_lights_enabled) &&
-            "hw-status-badge-success"
+          @ha_export_status == :connected && "hw-status-badge-success",
+          @ha_export_status == :disconnected && "hw-status-badge-warning"
         ]}>
-          <%= if @ha_export_scenes_enabled or @ha_export_area_selects_enabled or @ha_export_lights_enabled,
-            do: "Enabled",
-            else: "Off" %>
+          <%= case @ha_export_status do %>
+            <% :connected -> %> Connected
+            <% :disconnected -> %> Not connected
+            <% :disabled -> %> Off
+          <% end %>
         </span>
       </div>
 
@@ -183,6 +185,16 @@
         Restart HueWorks and review its startup logs before attempting to pair.
       </div>
 
+      <div
+        :if={@homekit_accessory_count > 150}
+        id="homekit-accessory-limit"
+        class="hw-callout hw-callout-warning"
+      >
+        <strong>A HomeKit bridge may carry at most 150 accessories.</strong>
+        This bridge would publish <%= @homekit_accessory_count %>, counting the bridge itself.
+        HueWorks still publishes all of them; export fewer lights, groups, or scenes to stay within the limit.
+      </div>
+
       <div class="hw-form">
         <label class="hw-field-label" for="homekit_pairing_code">Apple Home Setup Code</label>
         <code id="homekit_pairing_code" class="hw-field-input hw-code-value"><%= @homekit_pairing_code %></code>
@@ -234,7 +246,7 @@
             type="button"
             class="hw-button hw-delete-button"
             phx-click="reset_homekit_pairings"
-            phx-confirm="Reset HomeKit pairings? Apple Home will need to add the HueWorks bridge again."
+            data-confirm="Reset HomeKit pairings? Apple Home will need to add the HueWorks bridge again."
           >
             Reset pairing
           </button>

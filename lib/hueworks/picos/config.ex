@@ -29,8 +29,14 @@ defmodule Hueworks.Picos.Config do
     Bindings.clear_button_binding(button)
   end
 
-  def clear_device_config(%PicoDevice{} = device) do
-    device = Devices.get(device.id)
+  def clear_device_config(%PicoDevice{id: device_id}) do
+    case Devices.get(device_id) do
+      nil -> {:error, :device_not_found}
+      device -> clear_stored_config(device)
+    end
+  end
+
+  defp clear_stored_config(%PicoDevice{} = device) do
     detected_area_id = Devices.auto_detected_area_id(device)
 
     Repo.transaction(fn ->

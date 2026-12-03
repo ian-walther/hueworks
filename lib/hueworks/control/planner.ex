@@ -9,6 +9,7 @@ defmodule Hueworks.Control.Planner do
   alias Hueworks.Control.Planner.Context
   alias Hueworks.Control.AreaSnapshot
   alias Hueworks.Control.Transition
+  alias Hueworks.Kelvin
 
   @brightness_tolerance 2
   @temperature_physical_mired_tolerance 1
@@ -64,7 +65,14 @@ defmodule Hueworks.Control.Planner do
           candidate_ids: candidate_ids |> MapSet.to_list() |> Enum.sort()
         )
 
-        groups = Enum.filter(context.group_memberships, &(&1.bridge_id == bridge_id))
+        # The encoders read a Kelvin profile only to convert a Kelvin, so calibration can
+        # change what a group command sends only when the partition carries one.
+        groups =
+          context.group_memberships
+          |> Enum.filter(&(&1.bridge_id == bridge_id))
+          |> Enum.filter(
+            &(not Map.has_key?(desired, :kelvin) or calibration_matches_members?(&1, context))
+          )
 
         {group_actions, remaining} =
           plan_groups(
@@ -157,6 +165,39 @@ defmodule Hueworks.Control.Planner do
     end
   end
 
+  # A group command for a Kelvin is encoded from the group row's own Kelvin profile, so it
+  # must produce what each member's own command would. A group is used for one only when
+  # every member in the planned Area with color temperature shares the profile the encoder
+  # uses: the actual range, whether the extended range is on, and with it on the extended
+  # minimum as `Kelvin.extended_min_kelvin/1` reads it (blank is 2000). Reported ranges
+  # matter only once anything is calibrated: import aggregates an uncalibrated group's range
+  # from its members.
+  @actual_fields [:actual_min_kelvin, :actual_max_kelvin]
+  @reported_fields [:reported_min_kelvin, :reported_max_kelvin]
+
+  defp calibration_matches_members?(group, context) do
+    context.area_lights
+    |> Enum.filter(&(MapSet.member?(group.lights, &1.id) and Map.get(&1, :supports_temp) == true))
+    |> Enum.all?(&same_kelvin_profile?(group, &1))
+  end
+
+  defp same_kelvin_profile?(group, light) do
+    calibrated? = calibrated?(group) or calibrated?(light)
+
+    Enum.all?(@actual_fields, &(Map.get(group, &1) == Map.get(light, &1))) and
+      extended?(group) == extended?(light) and
+      (not extended?(group) or
+         Kelvin.extended_min_kelvin(group) == Kelvin.extended_min_kelvin(light)) and
+      (not calibrated? or Enum.all?(@reported_fields, &(Map.get(group, &1) == Map.get(light, &1))))
+  end
+
+  # An extended minimum alone cannot change the encoding while the extended range is off.
+  defp calibrated?(entity) do
+    extended?(entity) or Enum.any?(@actual_fields, &(not is_nil(Map.get(entity, &1))))
+  end
+
+  defp extended?(entity), do: Map.get(entity, :extended_kelvin_range) == true
+
   defp pick_group(groups, candidate_set, remaining_diff) do
     groups
     |> Enum.filter(fn group ->
@@ -241,8 +282,16 @@ defmodule Hueworks.Control.Planner do
             Transition.apply_opts(transition_policy.duration_ms)
 
           deltas ->
-            scaled_ms = round(transition_policy.duration_ms * Enum.max(deltas) / 100)
-            Transition.apply_opts(scaled_ms)
+            # A change that does not move brightness keeps the full fade; scaling only
+            # shortens the fade of a dimming step.
+            case Enum.max(deltas) do
+              0 ->
+                Transition.apply_opts(transition_policy.duration_ms)
+
+              max_delta ->
+                round(transition_policy.duration_ms * max_delta / 100)
+                |> Transition.apply_opts()
+            end
         end
     end
   end

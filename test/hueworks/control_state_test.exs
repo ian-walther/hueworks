@@ -46,6 +46,22 @@ defmodule Hueworks.Control.StateTest do
     assert State.get(:light, 10_004) == %{power: :off, brightness: 60, kelvin: 3100}
   end
 
+  test "an empty put is no observation" do
+    Phoenix.PubSub.subscribe(Hueworks.PubSub, "control_state")
+
+    assert State.put(:light, 10_005, %{}) == %{}
+    assert State.get(:light, 10_005) == nil
+    assert State.observation_version(:light, 10_005) == nil
+
+    State.put(:light, 10_005, %{power: :on})
+    assert_receive {:control_state, :light, 10_005, %{power: :on}}
+    version = State.observation_version(:light, 10_005)
+
+    assert State.put(:light, 10_005, %{}) == %{power: :on}
+    assert State.observation_version(:light, 10_005) == version
+    refute_receive {:control_state, :light, 10_005, _state}
+  end
+
   test "snapshot writes compare opaque observation versions and only publish accepted observations" do
     Phoenix.PubSub.subscribe(Hueworks.PubSub, "control_state")
     assert State.observation_version(:light, 10_007) == nil

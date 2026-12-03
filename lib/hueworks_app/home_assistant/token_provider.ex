@@ -8,6 +8,7 @@ defmodule Hueworks.HomeAssistant.TokenProvider do
   alias Hueworks.Schemas.Bridge.Credentials
 
   @refresh_leeway_seconds 60
+  @call_timeout_ms 15_000
 
   def child_spec(opts) do
     %{
@@ -21,11 +22,20 @@ defmodule Hueworks.HomeAssistant.TokenProvider do
   end
 
   def token_for(bridge_or_id, server \\ __MODULE__) do
-    GenServer.call(server, {:token_for, bridge_or_id, false}, 15_000)
+    call(server, {:token_for, bridge_or_id, false})
   end
 
   def refresh(bridge_or_id, server \\ __MODULE__) do
-    GenServer.call(server, {:token_for, bridge_or_id, true}, 15_000)
+    call(server, {:token_for, bridge_or_id, true})
+  end
+
+  # Refreshes run one at a time inside this process, so a caller queued behind a stalled
+  # refresh can outwait the call. It gets the same error as a refresh that fails in time.
+  # `Authorization` keeps one request's connect plus receive timeout under this.
+  defp call(server, request) do
+    GenServer.call(server, request, @call_timeout_ms)
+  catch
+    :exit, {:timeout, {GenServer, :call, _args}} -> {:error, :temporarily_unavailable}
   end
 
   @impl true
@@ -67,6 +77,10 @@ defmodule Hueworks.HomeAssistant.TokenProvider do
 
       force_refresh? ->
         _ = mark_reauthorization_required(bridge, credentials)
+        {:error, :reauthorization_required}
+
+      # Home Assistant rejected this token; presenting it again only adds a failed login.
+      credentials.auth_status == "reauthorization_required" ->
         {:error, :reauthorization_required}
 
       valid_token?(credentials.token) ->

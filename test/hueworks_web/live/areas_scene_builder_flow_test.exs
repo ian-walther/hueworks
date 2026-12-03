@@ -954,6 +954,8 @@ defmodule Hueworks.AreasSceneBuilderFlowTest do
 
   test "scene editor persists a custom activation transition", %{conn: conn} do
     area = insert_area()
+    lamp = insert_light(area, insert_bridge(), %{name: "Lamp"})
+    {:ok, state} = Hueworks.Scenes.create_manual_light_state("Warm", %{"brightness" => "55"})
 
     scene =
       Repo.insert!(%Scene{
@@ -961,6 +963,13 @@ defmodule Hueworks.AreasSceneBuilderFlowTest do
         area_id: area.id,
         metadata: %{}
       })
+
+    # The name, transition, and components commit together, so the scene needs components
+    # that save.
+    {:ok, _} =
+      Hueworks.Scenes.replace_scene_components(scene, [
+        %{name: "Component 1", light_ids: [lamp.id], light_state_id: to_string(state.id)}
+      ])
 
     {:ok, view, _html} = live(conn, "/areas/#{area.id}/scenes/#{scene.id}/edit")
 
@@ -1079,6 +1088,183 @@ defmodule Hueworks.AreasSceneBuilderFlowTest do
     assert area_id == area.id
     assert scene_id == scene.id
     refute_receive {:active_scene_updated, ^area_id, ^scene_id}, 50
+  end
+
+  test "a new scene with a name already used in its Area is refused with the reason", %{
+    conn: conn
+  } do
+    area = insert_area()
+    lamp = insert_light(area, insert_bridge(), %{name: "Lamp"})
+    {:ok, state} = Hueworks.Scenes.create_manual_light_state("Warm", %{"brightness" => "55"})
+    {:ok, _scene} = Hueworks.Scenes.create_scene(%{name: "Evening", area_id: area.id})
+
+    {:ok, view, _html} = live(conn, "/areas/#{area.id}/scenes/new")
+
+    view
+    |> form("form[phx-change='select_light_state'][data-component-id='1']", %{
+      "component_id" => "1",
+      "light_state_id" => Integer.to_string(state.id)
+    })
+    |> render_change()
+
+    view
+    |> form("form[phx-change='select_light'][data-component-id='1']", %{
+      "component_id" => "1",
+      "light_id" => Integer.to_string(lamp.id)
+    })
+    |> render_change()
+
+    view
+    |> form("form[phx-change='update_scene']", %{"name" => "Evening "})
+    |> render_change()
+
+    view
+    |> element("button[phx-click='save_scene']")
+    |> render_click()
+
+    assert has_element?(
+             view,
+             ".hw-flash-bar-error",
+             "Scene not saved: name has already been taken."
+           )
+
+    assert Repo.aggregate(Scene, :count) == 1
+  end
+
+  describe "a scene save that cannot store its components" do
+    setup do
+      area = insert_area()
+      bridge = insert_bridge()
+      lamp = insert_light(area, bridge, %{name: "Lamp"})
+      {:ok, state} = Hueworks.Scenes.create_manual_light_state("Warm", %{"brightness" => "55"})
+      {:ok, input} = Hueworks.PresenceInputs.create_input(area.id, %{name: "Motion"})
+      {:ok, scene} = Hueworks.Scenes.create_scene(%{name: "Evening", area_id: area.id})
+
+      {:ok, _} =
+        Hueworks.Scenes.replace_scene_components(scene, [
+          %{
+            name: "Component 1",
+            light_ids: [lamp.id],
+            light_state_id: Integer.to_string(state.id),
+            light_defaults: %{lamp.id => :follow_presence},
+            light_presence_inputs: %{lamp.id => input.id}
+          }
+        ])
+
+      {:ok, area: area, bridge: bridge, lamp: lamp, input: input, scene: scene}
+    end
+
+    test "a Follow Presence light whose input was removed keeps the option and names itself",
+         %{conn: conn, area: area, input: input, scene: scene} do
+      Repo.delete!(input)
+      fingerprint = scene_component_fingerprint(scene.id)
+
+      {:ok, view, _html} = live(conn, "/areas/#{area.id}/scenes/#{scene.id}/edit")
+
+      assert has_element?(
+               view,
+               "select[name='default_power'] option[selected]",
+               "Follow Presence"
+             )
+
+      assert has_element?(
+               view,
+               "select[name='presence_input_id'] option[value=''][selected]",
+               "Select presence input"
+             )
+
+      view
+      |> form("form[phx-change='update_scene']", %{"name" => "Renamed"})
+      |> render_change()
+
+      view
+      |> element("button[phx-click='save_scene']")
+      |> render_click()
+
+      assert has_element?(
+               view,
+               ".hw-flash-bar-error",
+               "Choose a Presence Input for every Follow Presence light (Lamp)."
+             )
+
+      reloaded = Repo.get!(Scene, scene.id)
+      assert reloaded.name == "Evening"
+      assert is_nil(reloaded.display_name)
+      assert scene_component_fingerprint(scene.id) == fingerprint
+    end
+
+    test "a clone that cannot be saved is not created and is not announced",
+         %{conn: conn, area: area, input: input, scene: scene} do
+      Repo.delete!(input)
+      Phoenix.PubSub.subscribe(Hueworks.PubSub, Hueworks.DomainEvents.topic())
+
+      {:ok, view, _html} = live(conn, "/areas/#{area.id}/scenes/new?clone_scene_id=#{scene.id}")
+
+      view
+      |> element("button[phx-click='save_scene']")
+      |> render_click()
+
+      assert has_element?(view, ".hw-flash-bar-error", "Choose a Presence Input")
+      assert Repo.all(from(s in Scene, select: s.name)) == ["Evening"]
+      refute_received {:scene_saved, _scene}
+    end
+
+    test "a light deleted while the editor is open is reported, not dropped",
+         %{conn: conn, area: area, bridge: bridge, lamp: lamp, input: input, scene: scene} do
+      ceiling = insert_light(area, bridge, %{name: "Ceiling"})
+      {:ok, state} = Hueworks.Scenes.create_manual_light_state("Cool", %{"brightness" => "80"})
+
+      {:ok, _} =
+        Hueworks.Scenes.replace_scene_components(scene, [
+          %{
+            name: "Component 1",
+            light_ids: [lamp.id, ceiling.id],
+            light_state_id: Integer.to_string(state.id),
+            light_defaults: %{lamp.id => :follow_presence},
+            light_presence_inputs: %{lamp.id => input.id}
+          }
+        ])
+
+      {:ok, view, _html} = live(conn, "/areas/#{area.id}/scenes/#{scene.id}/edit")
+      Repo.delete!(ceiling)
+
+      view
+      |> element("button[phx-click='save_scene']")
+      |> render_click()
+
+      assert has_element?(
+               view,
+               ".hw-flash-bar-error",
+               "A light or Presence Input in this scene no longer exists. Reload the page."
+             )
+
+      assert scene_component_fingerprint(scene.id) == [
+               %{
+                 name: "Component 1",
+                 light_state_id: state.id,
+                 lights: [{lamp.id, :follow_presence}]
+               }
+             ]
+    end
+
+    test "a Presence Input deleted while the editor is open is reported",
+         %{conn: conn, area: area, input: input, scene: scene} do
+      {:ok, view, _html} = live(conn, "/areas/#{area.id}/scenes/#{scene.id}/edit")
+      fingerprint = scene_component_fingerprint(scene.id)
+      Repo.delete!(input)
+
+      view
+      |> element("button[phx-click='save_scene']")
+      |> render_click()
+
+      assert has_element?(
+               view,
+               ".hw-flash-bar-error",
+               "A light or Presence Input in this scene no longer exists. Reload the page."
+             )
+
+      assert scene_component_fingerprint(scene.id) == fingerprint
+    end
   end
 
   defp scene_component_fingerprint(scene_id) do

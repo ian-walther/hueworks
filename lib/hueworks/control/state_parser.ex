@@ -54,7 +54,7 @@ defmodule Hueworks.Control.StateParser do
     )
     |> Map.merge(brightness_from_z2m_attrs(payload))
     |> Map.merge(kelvin_from_z2m_attrs(payload, entity))
-    |> Map.merge(color_from_z2m_attrs(payload))
+    |> Map.merge(color_from_z2m_attrs(payload, entity))
   end
 
   def z2m_state(_payload, _entity), do: %{}
@@ -75,6 +75,15 @@ defmodule Hueworks.Control.StateParser do
 
   def power_from_level(_level), do: %{}
 
+  # Caseta reports off as level 0. An off light keeps the level it had, so level 0 carries
+  # power only; brightness_from_0_100/1 would raise it to the 1% floor.
+  @spec caseta_level_state(number() | term()) :: state_map()
+  def caseta_level_state(level) when is_number(level) and level <= 0,
+    do: power_from_level(level)
+
+  def caseta_level_state(level),
+    do: Map.merge(brightness_from_0_100(level), power_from_level(level))
+
   @spec brightness_from_0_255(number() | term()) :: state_map()
   def brightness_from_0_255(value) when is_number(value) do
     percent = round(value / 255 * 100)
@@ -91,14 +100,11 @@ defmodule Hueworks.Control.StateParser do
   def brightness_from_0_100(_value), do: %{}
 
   @spec brightness_from_z2m(number() | term()) :: state_map()
+  # Raw 1 to 254 onto a percent. Raw 1 rounds to 0, so a positive raw reads at least 1%;
+  # raw 0 stays 0.
   def brightness_from_z2m(value) when is_number(value) do
-    percent =
-      cond do
-        value <= 1 -> round(value * 100)
-        true -> round(value / 254 * 100)
-      end
-
-    %{brightness: Util.normalize_percent(percent, 0, 100)}
+    percent = Util.normalize_percent(value / 254 * 100, 0, 100)
+    %{brightness: if(value > 0, do: max(percent, 1), else: percent)}
   end
 
   def brightness_from_z2m(_value), do: %{}
@@ -141,12 +147,20 @@ defmodule Hueworks.Control.StateParser do
 
   def color_from_ha_attrs(_attrs), do: %{}
 
-  @spec color_from_z2m_attrs(state_map()) :: state_map()
-  def color_from_z2m_attrs(attrs) when is_map(attrs) do
+  @spec color_from_z2m_attrs(state_map(), entity_map()) :: state_map()
+  def color_from_z2m_attrs(attrs, entity \\ nil)
+
+  def color_from_z2m_attrs(attrs, entity) when is_map(attrs) do
     xy = xy_from_attrs(attrs)
 
     cond do
       not is_tuple(xy) ->
+        %{}
+
+      z2m_color_report?(attrs, entity) ->
+        xy_map(xy)
+
+      color_mode(attrs) == "color_temp" ->
         %{}
 
       has_any_temp_attrs?(attrs) ->
@@ -157,7 +171,7 @@ defmodule Hueworks.Control.StateParser do
     end
   end
 
-  def color_from_z2m_attrs(_attrs), do: %{}
+  def color_from_z2m_attrs(_attrs, _entity), do: %{}
 
   @spec color_from_hue_event(state_map()) :: state_map()
   def color_from_hue_event(event) when is_map(event) do
@@ -214,6 +228,11 @@ defmodule Hueworks.Control.StateParser do
     extended_xy_kelvin = extended_xy_kelvin(attrs, entity)
 
     cond do
+      # Trust the mode the light reports: a light in color_temp mode also carries the
+      # xy of that white, which must not be read as an extended-band color.
+      color_mode(attrs) == "color_temp" and is_number(attrs["color_temp_kelvin"]) ->
+        parse_ha_color_temp(round(attrs["color_temp_kelvin"]), attrs, entity)
+
       is_number(extended_xy_kelvin) ->
         %{kelvin: round(extended_xy_kelvin)}
 
@@ -233,20 +252,29 @@ defmodule Hueworks.Control.StateParser do
 
   @spec kelvin_from_z2m_attrs(state_map(), entity_map()) :: state_map()
   def kelvin_from_z2m_attrs(attrs, entity) when is_map(attrs) do
-    extended_xy_kelvin = raw_extended_xy_kelvin(attrs, entity)
-    crossover_xy? = prefer_z2m_extended_xy_crossover?(attrs, entity, extended_xy_kelvin)
+    # Next to a color, Zigbee2MQTT publishes a color_temp synced from it. The light is
+    # showing the color, not that white.
+    if z2m_color_report?(attrs, entity) and is_tuple(xy_from_attrs(attrs)) do
+      %{}
+    else
+      kelvin_from_z2m_mode(attrs, entity)
+    end
+  end
 
+  def kelvin_from_z2m_attrs(_attrs, _entity), do: %{}
+
+  defp kelvin_from_z2m_mode(attrs, entity) do
     case color_mode(attrs) do
-      "xy" ->
+      mode when mode in ["xy", "hs"] ->
         parse_xy_preferred_z2m(attrs, entity)
-
-      "color_temp" when crossover_xy? ->
-        %{kelvin: round(extended_xy_kelvin)}
 
       "color_temp" ->
         parse_z2m_color_temp(attrs, entity)
 
       _other ->
+        extended_xy_kelvin = raw_extended_xy_kelvin(attrs, entity)
+        crossover_xy? = prefer_z2m_extended_xy_crossover?(attrs, entity, extended_xy_kelvin)
+
         cond do
           is_number(extended_xy_kelvin) ->
             if extended_xy_applicable?(attrs, entity) or crossover_xy? do
@@ -260,8 +288,6 @@ defmodule Hueworks.Control.StateParser do
         end
     end
   end
-
-  def kelvin_from_z2m_attrs(_attrs, _entity), do: %{}
 
   defp parse_xy_preferred_z2m(attrs, entity) do
     case raw_extended_xy_kelvin(attrs, entity) do
@@ -365,7 +391,7 @@ defmodule Hueworks.Control.StateParser do
   defp raw_extended_xy_kelvin(attrs, entity) do
     if extended_kelvin_range_enabled?(entity) do
       case xy_from_attrs(attrs) do
-        {x, y} when is_number(x) and is_number(y) -> Kelvin.inverse_extended_xy(entity, x, y)
+        {x, y} when is_number(x) and is_number(y) -> Kelvin.extended_xy_kelvin(entity, x, y)
         _ -> nil
       end
     else
@@ -453,6 +479,16 @@ defmodule Hueworks.Control.StateParser do
   end
 
   defp extended_kelvin_range_enabled?(_entity), do: false
+
+  # Zigbee2MQTT names the mode the light is in. An `hs` or `xy` report is a color, except
+  # that an extended-range light is sent xy for whites below its boundary: a report whose
+  # xy lies on that extended-white curve, in either mode, is read back as its Kelvin.
+  defp z2m_color_report?(attrs, entity) do
+    case color_mode(attrs) do
+      mode when mode in ["hs", "xy"] -> not is_number(raw_extended_xy_kelvin(attrs, entity))
+      _mode -> false
+    end
+  end
 
   defp color_mode(attrs) when is_map(attrs) do
     mode = attrs["color_mode"] || attrs[:color_mode]

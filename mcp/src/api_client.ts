@@ -168,7 +168,9 @@ export class HueworksApiClient implements HueworksApi {
     let response: Response;
 
     try {
-      response = await this.fetchImpl(new URL(path, `${this.baseUrl}/`), {
+      // Every path starts with "/" and the base has no trailing slash, so a proxy prefix in
+      // the base URL is kept.
+      response = await this.fetchImpl(`${this.baseUrl}${path}`, {
         method,
         headers,
         body: requestBody,
@@ -209,6 +211,8 @@ async function responsePayload(response: Response): Promise<unknown> {
   try {
     return JSON.parse(body) as unknown;
   } catch {
-    return { error: { code: "invalid_response", message: "HueWorks returned invalid JSON." } };
+    // Whatever the status: a 200 with an HTML body (a proxy sign-in page, the wrong host) is
+    // not a result.
+    throw new HueworksApiError(response.status, "invalid_response", "HueWorks returned invalid JSON.");
   }
 }

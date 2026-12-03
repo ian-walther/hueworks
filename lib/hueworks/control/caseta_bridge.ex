@@ -16,6 +16,9 @@ defmodule Hueworks.Control.CasetaBridge do
       nil ->
         {:error, :bridge_not_found}
 
+      %Bridge{enabled: false} ->
+        {:error, :bridge_disabled}
+
       bridge ->
         case CasetaLeap.ssl_opts_for(bridge) do
           {:ok, ssl_opts} -> {:ok, bridge.host, ssl_opts}

@@ -8,6 +8,7 @@ defmodule Hueworks.Import.ReimportApply do
     Duplicates,
     EntityAttrs,
     EntityMatch,
+    GroupCompleteness,
     Identifiers,
     Normalize,
     SpaceMappings
@@ -98,6 +99,8 @@ defmodule Hueworks.Import.ReimportApply do
       group_result.source_id_to_db_id
     )
 
+    GroupCompleteness.record(Map.values(group_result.source_id_to_db_id))
+
     delete_missing_hidden_duplicates(
       bridge,
       lights,
@@ -178,6 +181,8 @@ defmodule Hueworks.Import.ReimportApply do
       seen_existing_ids: MapSet.new()
     }
 
+    same_entity_allowed = EntityMatch.same_entity_allowed(existing_lights, lights, :light)
+
     Enum.reduce(lights, initial, fn light, acc ->
       source_id = Normalize.entity_source_id(light)
 
@@ -189,7 +194,13 @@ defmodule Hueworks.Import.ReimportApply do
           acc
 
         true ->
-          case EntityMatch.match_existing(existing_lights, light, :light) do
+          case match_for_apply(
+                 existing_lights,
+                 light,
+                 :light,
+                 plan_lights,
+                 same_entity_allowed
+               ) do
             :ambiguous ->
               acc
 
@@ -221,22 +232,27 @@ defmodule Hueworks.Import.ReimportApply do
                     end
 
                   nil ->
-                    if hidden_duplicate_resolution?(plan_lights, source_id) do
-                      Repo.rollback({:invalid_duplicate, :light, source_id})
-                    else
-                      record =
-                        insert_light!(
-                          bridge,
-                          light,
-                          SpaceMappings.target_id_for(
-                            light,
-                            area_map,
-                            plan_lights,
-                            mapped_space_ids
-                          )
-                        )
+                    cond do
+                      hidden_duplicate_resolution?(plan_lights, source_id) ->
+                        Repo.rollback({:invalid_duplicate, :light, source_id})
 
-                      {record, record.id, false}
+                      not explicit_entry?(plan_lights, source_id) ->
+                        Repo.rollback({:stale_resolution, :light, source_id})
+
+                      true ->
+                        record =
+                          insert_light!(
+                            bridge,
+                            light,
+                            SpaceMappings.target_id_for(
+                              light,
+                              area_map,
+                              plan_lights,
+                              mapped_space_ids
+                            )
+                          )
+
+                        {record, record.id, false}
                     end
                 end
 
@@ -281,6 +297,7 @@ defmodule Hueworks.Import.ReimportApply do
          light_result
        ) do
     initial = %{source_id_to_db_id: %{}, seen_existing_ids: MapSet.new()}
+    same_entity_allowed = EntityMatch.same_entity_allowed(existing_groups, groups, :group)
 
     Enum.reduce(groups, initial, fn group, acc ->
       source_id = Normalize.entity_source_id(group)
@@ -293,7 +310,13 @@ defmodule Hueworks.Import.ReimportApply do
           acc
 
         true ->
-          case EntityMatch.match_existing(existing_groups, group, :group) do
+          case match_for_apply(
+                 existing_groups,
+                 group,
+                 :group,
+                 plan_groups,
+                 same_entity_allowed
+               ) do
             :ambiguous ->
               acc
 
@@ -322,20 +345,25 @@ defmodule Hueworks.Import.ReimportApply do
                     end
 
                   _ ->
-                    if hidden_duplicate_resolution?(plan_groups, source_id) do
-                      Repo.rollback({:invalid_duplicate, :group, source_id})
-                    else
-                      {insert_group!(
-                         bridge,
-                         group,
-                         SpaceMappings.target_id_for(
+                    cond do
+                      hidden_duplicate_resolution?(plan_groups, source_id) ->
+                        Repo.rollback({:invalid_duplicate, :group, source_id})
+
+                      not explicit_entry?(plan_groups, source_id) ->
+                        Repo.rollback({:stale_resolution, :group, source_id})
+
+                      true ->
+                        {insert_group!(
+                           bridge,
                            group,
-                           area_map,
-                           plan_groups,
-                           mapped_space_ids
-                         ),
-                         nil
-                       ), false}
+                           SpaceMappings.target_id_for(
+                             group,
+                             area_map,
+                             plan_groups,
+                             mapped_space_ids
+                           ),
+                           nil
+                         ), false}
                     end
                 end
 
@@ -641,9 +669,21 @@ defmodule Hueworks.Import.ReimportApply do
     all_light_ids = Enum.uniq(light_ids ++ hidden_light_ids)
 
     if all_light_ids != [] do
+      # A group of this or another bridge that held one of these lights (a Home Assistant
+      # group holding a hidden duplicate) loses that member; it is recorded again below.
+      losing_members =
+        Repo.all(
+          from(gl in GroupLight,
+            where: gl.light_id in ^all_light_ids,
+            distinct: true,
+            select: gl.group_id
+          )
+        )
+
       Repo.delete_all(from(scl in SceneComponentLight, where: scl.light_id in ^all_light_ids))
       Repo.delete_all(from(gl in GroupLight, where: gl.light_id in ^all_light_ids))
       Repo.delete_all(from(l in Light, where: l.id in ^all_light_ids))
+      GroupCompleteness.record(losing_members)
     end
 
     all_light_ids
@@ -718,8 +758,10 @@ defmodule Hueworks.Import.ReimportApply do
           nil ->
             Repo.rollback({:stale_resolution, type, source_id})
 
+          # A row imported before `external_id` existed is checked by its source ID, the
+          # key the review recorded for it.
           record ->
-            if record.external_id != expected_external_id do
+            if (record.external_id || record.source_id) != expected_external_id do
               Repo.rollback({:stale_resolution, type, source_id})
             end
         end
@@ -735,6 +777,36 @@ defmodule Hueworks.Import.ReimportApply do
     Repo.get_by(Group, bridge_id: bridge.id, source_id: source_id)
   end
 
+  # The row apply refreshes for an incoming entity. An ambiguous match changes nothing
+  # unless the review chose "same entity" for it, which refreshes the row holding its source
+  # ID in place, and only where the identity rule allows it (`same_entity_allowed`, computed
+  # once over every incoming entity). A "same entity" choice it does not allow, or with no
+  # such row left, is stale.
+  defp match_for_apply(existing, incoming, type, plan, same_entity_allowed) do
+    source_id = Normalize.entity_source_id(incoming)
+    same_entity? = resolution(plan, source_id) == "same_entity"
+
+    case EntityMatch.match_existing(existing, incoming, type) do
+      :ambiguous when same_entity? ->
+        (MapSet.member?(same_entity_allowed, source_id) &&
+           EntityMatch.source_id_match(existing, incoming)) ||
+          Repo.rollback({:stale_resolution, type, source_id})
+
+      nil when same_entity? ->
+        Repo.rollback({:stale_resolution, type, source_id})
+
+      match ->
+        match
+    end
+  end
+
+  defp resolution(plan, source_id) do
+    case Normalize.fetch(plan, source_id) do
+      %{} = entry -> Normalize.resolution_of(entry)
+      _ -> nil
+    end
+  end
+
   defp selected?(plan, source_id) when is_binary(source_id) do
     case Normalize.fetch(plan, source_id) do
       false -> false
@@ -745,6 +817,12 @@ defmodule Hueworks.Import.ReimportApply do
   end
 
   defp selected?(_plan, _source_id), do: false
+
+  # A new entity is inserted only when the review wrote an entry for it: `ReimportPlan.build/3`
+  # writes one for every new entity, and an entity it listed as existing has only `true`. An
+  # entity with no row and no entry of its own was existing when the review was built, and
+  # its row has since been deleted, so the review is stale.
+  defp explicit_entry?(plan, source_id), do: match?(%{}, Normalize.fetch(plan, source_id))
 
   defp hidden_duplicate_resolution?(plan, source_id) do
     if is_binary(source_id) do
@@ -778,8 +856,8 @@ defmodule Hueworks.Import.ReimportApply do
     resolution = Normalize.resolution_of(entry)
 
     cond do
-      resolution in ["delete", "skip", "do_not_import"] -> false
-      resolution in ["import", "import_real", "import_hidden_duplicate"] -> true
+      resolution in ["delete", "skip", "do_not_import", "keep_separate"] -> false
+      resolution in ["import", "import_real", "import_hidden_duplicate", "same_entity"] -> true
       Map.has_key?(entry, "selected") -> entry["selected"] != false
       Map.has_key?(entry, :selected) -> entry[:selected] != false
       true -> true

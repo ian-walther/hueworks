@@ -5,6 +5,7 @@ defmodule Hueworks.Groups do
 
   import Ecto.Query, only: [from: 2]
 
+  alias Hueworks.ForeignKeys
   alias Hueworks.HomeAssistant.Export, as: HomeAssistantExport
   alias Hueworks.HomeKit
   alias Hueworks.Groups.Topology
@@ -13,6 +14,10 @@ defmodule Hueworks.Groups do
   alias Hueworks.Schemas.GroupLight
   alias Hueworks.Schemas.Light
   alias Hueworks.Repo
+  alias Hueworks.Schemas.Area
+
+  # Every foreign key a group write can carry, for `ForeignKeys.write/3`.
+  @foreign_keys [{:area_id, Area}, {:canonical_group_id, Group}]
 
   def list_controllable_groups(include_disabled \\ false) do
     query =
@@ -73,17 +78,25 @@ defmodule Hueworks.Groups do
     |> Map.update(:extended_min_kelvin, nil, &Util.normalize_kelvin/1)
   end
 
+  # Members and subgroups follow the group only when its Area actually changes. Forms
+  # resubmit an unchanged `area_id` with every save, and cascading that would pull a
+  # cross-Area group's members into one Area, or unassign them all for a group with none.
   defp update_group(%Group{} = group, attrs) when is_map(attrs) do
-    if Map.has_key?(attrs, :area_id) do
+    if area_changes?(group, attrs) do
       update_group_area_cascade(group, attrs)
     else
       group
       |> Group.changeset(attrs)
-      |> Repo.update()
+      |> ForeignKeys.write(@foreign_keys, &Repo.update/1)
       |> with_refresh_effects(fn updated ->
         %{group_ids: [updated.id], light_ids: []}
       end)
     end
+  end
+
+  defp area_changes?(group, attrs) do
+    Map.has_key?(attrs, :area_id) and
+      group |> Group.changeset(attrs) |> Map.fetch!(:changes) |> Map.has_key?(:area_id)
   end
 
   defp update_group_area_cascade(%Group{} = group, attrs) do
@@ -95,7 +108,7 @@ defmodule Hueworks.Groups do
       updated =
         group
         |> Group.changeset(attrs)
-        |> Repo.update()
+        |> ForeignKeys.write(@foreign_keys, &Repo.update/1)
         |> case do
           {:ok, updated} -> updated
           {:error, changeset} -> Repo.rollback(changeset)

@@ -53,7 +53,8 @@ export function createHueworksMcpServer(api: HueworksApi): McpServer {
   server.registerTool(
     "hueworks_status",
     {
-      description: "Read HueWorks runtime readiness, enabled integrations, and concise entity counts.",
+      description:
+        "Read HueWorks runtime readiness, enabled integrations, and concise entity counts. Light and group counts cover usable entities only: enabled, and not a linked duplicate.",
       annotations: readOnlyAnnotations,
     },
     async () => toolResult(() => api.status()),
@@ -62,7 +63,8 @@ export function createHueworksMcpServer(api: HueworksApi): McpServer {
   server.registerTool(
     "hueworks_list_areas",
     {
-      description: "List HueWorks areas with active-scene summaries and entity counts.",
+      description:
+        "List HueWorks areas with active-scene summaries and entity counts. Light and group counts cover usable entities only: enabled, and not a linked duplicate.",
       annotations: readOnlyAnnotations,
     },
     async () => toolResult(() => api.listAreas()),

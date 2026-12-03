@@ -66,9 +66,12 @@ defmodule Hueworks.Kelvin do
     end
   end
 
+  # A calibrated minimum wins. Otherwise color-temperature mode starts at 2700 K, or at
+  # the light's own reported minimum when that is higher.
   def extended_boundary_kelvin(entity) do
-    case get_field(entity, :actual_min_kelvin) do
-      value when is_number(value) -> round(value)
+    case {get_field(entity, :actual_min_kelvin), get_field(entity, :reported_min_kelvin)} do
+      {actual, _reported} when is_number(actual) -> round(actual)
+      {_actual, reported} when is_number(reported) -> max(2700, round(reported))
       _ -> 2700
     end
   end
@@ -116,6 +119,30 @@ defmodule Hueworks.Kelvin do
   end
 
   def inverse_extended_xy(_entity, _x, _y), do: nil
+
+  # How far, in xy, a reported point may lie from the extended-white curve and still be
+  # read as one of its whites. The curve is about 0.05 long, adjacent Kelvin values sit
+  # about 0.0001 apart, Zigbee2MQTT rounds to 4 decimals, and saturated colors lie 0.1 or
+  # more away. A warm color within this distance of the curve (an amber near the extended
+  # minimum) still reads as a white; that is inherent to sending whites as xy.
+  @extended_xy_tolerance 0.01
+
+  @doc """
+  The Kelvin of an xy that lies on the light's extended-white curve (the whites HueWorks
+  sends below the extended boundary), or nil when the point is further than
+  #{@extended_xy_tolerance} from that curve, which makes it a color.
+  """
+  def extended_xy_kelvin(entity, x, y) when is_number(x) and is_number(y) do
+    with kelvin when is_integer(kelvin) <- inverse_extended_xy(entity, x, y),
+         {px, py} <- extended_xy(entity, kelvin),
+         true <- :math.sqrt(:math.pow(px - x, 2) + :math.pow(py - y, 2)) <= @extended_xy_tolerance do
+      kelvin
+    else
+      _other -> nil
+    end
+  end
+
+  def extended_xy_kelvin(_entity, _x, _y), do: nil
 
   def map_extended_reported_floor(entity, kelvin) when is_number(kelvin) do
     reported_min = get_field(entity, :reported_min_kelvin)

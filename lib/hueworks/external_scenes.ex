@@ -5,6 +5,7 @@ defmodule Hueworks.ExternalScenes do
 
   import Ecto.Query, only: [from: 2]
 
+  alias Hueworks.ForeignKeys
   alias Hueworks.Import.Fetch.HomeAssistant
   alias Hueworks.Repo
   alias Hueworks.Scenes
@@ -97,7 +98,10 @@ defmodule Hueworks.ExternalScenes do
 
     mapping
     |> ExternalSceneMapping.changeset(attrs)
-    |> Repo.insert_or_update()
+    |> ForeignKeys.write(
+      [{:scene_id, Scene}, {:external_scene_id, ExternalScene}],
+      &Repo.insert_or_update/1
+    )
   end
 
   def activate_home_assistant_scene(bridge_id, source_id, opts \\ [])
@@ -111,7 +115,8 @@ defmodule Hueworks.ExternalScenes do
                preload: [mapping: [:scene]]
              )
            ),
-         %ExternalSceneMapping{enabled: true, scene_id: scene_id} <- external_scene.mapping do
+         %ExternalSceneMapping{enabled: true, scene_id: scene_id} when is_integer(scene_id) <-
+           external_scene.mapping do
       Scenes.activate_scene(scene_id, opts)
     else
       nil -> :ignored

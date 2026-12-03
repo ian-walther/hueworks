@@ -102,8 +102,12 @@ defmodule Hueworks.HomeAssistant.Export.Lifecycle.SyncDispatch do
       when is_binary(connection_client_id) and is_binary(client_id) and
              is_function(publish_fun, 3) do
     if connection_client_id == client_id and Config.export_enabled?(state.config) do
-      # Commands from earlier connections carry an older session, including any
-      # retained command the broker replays when this connection subscribes.
+      # Retained commands are deleted before the subscription, so none is replayed.
+      :ok = Sync.clear_retained_commands(publish_fun)
+      {:ok, subscription_ref} = Connection.subscribe(client_id, Config.command_topic_filters())
+
+      # Settings commands from earlier connections carry an older session, including any
+      # retained one the broker replays when this connection subscribes.
       session = new_settings_session()
 
       :ok =
@@ -111,7 +115,7 @@ defmodule Hueworks.HomeAssistant.Export.Lifecycle.SyncDispatch do
 
       :ok = Sync.publish_all_entities(publish_fun, state.config)
       :ok = Sync.publish_settings(publish_fun, session, state.config)
-      %{state | settings_session: session}
+      %{state | settings_session: session, connected?: true, subscription_ref: subscription_ref}
     else
       state
     end
@@ -133,7 +137,8 @@ defmodule Hueworks.HomeAssistant.Export.Lifecycle.SyncDispatch do
              is_function(publish_fun, 3) do
     if Config.export_enabled?(state.config) and Config.lights_enabled?(state.config) and
          Connection.alive?(state.connection_pid) do
-      :ok = Sync.publish_entity(publish_fun, kind, id, state.config)
+      # A report publishes an exported entity and never tombstones one that is not.
+      :ok = Sync.publish_entity_state(publish_fun, kind, id, state.config)
 
       if kind == :light do
         :ok = Sync.publish_groups_for_light(publish_fun, id, state.config)

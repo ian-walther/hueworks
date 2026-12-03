@@ -10,13 +10,16 @@ defmodule Hueworks.Subscription.HomeAssistantEventStream.Connection do
   alias Hueworks.ExternalScenes
   alias Hueworks.HomeAssistant.Host
   alias Hueworks.HomeAssistant.TokenProvider
-  alias Hueworks.Control.{DesiredState, GroupState, State}
+  alias Hueworks.Control.{GroupState, State}
   alias Hueworks.Control.StateParser
   alias Hueworks.Repo
   alias Hueworks.Schemas.Group
   alias Hueworks.Schemas.Light
 
   @refresh_interval_ms 2_000
+  @default_keepalive_ms 30_000
+  # Kept outside the WebSockex state, which handle_frame/2 returns unchanged.
+  @keepalive_key {__MODULE__, :keepalive}
 
   def refresh(pid, _bridge) do
     reply_to = :erlang.alias()
@@ -71,11 +74,50 @@ defmodule Hueworks.Subscription.HomeAssistantEventStream.Connection do
 
     state = %{state | lights: lights, groups: groups, group_members: group_members}
 
+    arm_keepalive(:quiet)
     {:ok, state}
   end
 
+  # Any frame received shows the bridge is still there.
   @impl true
-  def handle_frame({:text, message}, state) do
+  def handle_frame(frame, state) do
+    rearm_keepalive()
+    receive_frame(frame, state)
+  end
+
+  @impl true
+  def handle_ping(ping, state) do
+    rearm_keepalive()
+    super(ping, state)
+  end
+
+  # A Home Assistant host that loses power can leave the socket half-open: nothing arrives
+  # and nothing errors. After one quiet interval the bridge is pinged; after a second the
+  # process exits so GenericEventStream starts a new connection. Exiting here closes the
+  # socket at once; a close handshake would wait on a peer that never answers.
+  @impl true
+  def handle_info({:keepalive, token}, state) do
+    case Process.get(@keepalive_key) do
+      {_timer, ^token, :quiet} ->
+        {id, state} = next_id(state)
+        arm_keepalive(:pinged)
+        {:reply, {:text, Jason.encode!(%{"id" => id, "type" => "ping"})}, state}
+
+      {_timer, ^token, :pinged} ->
+        Logger.warning(
+          "HA events from #{state.bridge.name} (#{state.bridge.host}) went silent; reconnecting"
+        )
+
+        exit({:shutdown, :keepalive_timeout})
+
+      _stale ->
+        {:ok, state}
+    end
+  end
+
+  def handle_info(message, state), do: super(message, state)
+
+  defp receive_frame({:text, message}, state) do
     case Jason.decode(message) do
       {:ok, %{"type" => "auth_required"}} ->
         auth = %{"type" => "auth", "access_token" => state.token}
@@ -134,7 +176,7 @@ defmodule Hueworks.Subscription.HomeAssistantEventStream.Connection do
             group ->
               state_update = StateParser.home_assistant_state(new_state, group)
               State.put(:group, group.id, state_update)
-              update_group_members_from_group_state(state, entity_id, group.id, state_update)
+              project_group_from_members(state, entity_id, group.id)
               state
           end
 
@@ -194,20 +236,10 @@ defmodule Hueworks.Subscription.HomeAssistantEventStream.Connection do
   defp refresh_due?(_now, last_refresh_at) when last_refresh_at in [nil, 0], do: true
   defp refresh_due?(now, last_refresh_at), do: now - last_refresh_at > @refresh_interval_ms
 
-  defp update_group_members_from_group_state(state, entity_id, group_id, state_update) do
+  # A group report is the group's own state. Members' observed state comes only from their
+  # own reports; once they have any, the group's state is the projection derived from them.
+  defp project_group_from_members(state, entity_id, group_id) do
     light_ids = Map.get(state.group_members, entity_id, [])
-
-    Enum.each(light_ids, fn light_id ->
-      State.put(
-        :light,
-        light_id,
-        GroupState.member_attrs_from_group(
-          state_update,
-          DesiredState.get(:light, light_id),
-          State.get(:light, light_id)
-        )
-      )
-    end)
 
     case GroupState.derive_from_light_ids(light_ids) do
       derived when derived != %{} -> State.put(:group, group_id, derived)
@@ -274,5 +306,25 @@ defmodule Hueworks.Subscription.HomeAssistantEventStream.Connection do
 
   defp next_id(state) do
     {state.next_id, %{state | next_id: state.next_id + 1}}
+  end
+
+  defp arm_keepalive(stage) do
+    case Process.get(@keepalive_key) do
+      {timer, _token, _stage} -> Process.cancel_timer(timer)
+      nil -> :ok
+    end
+
+    token = make_ref()
+
+    interval =
+      Application.get_env(:hueworks, :ha_event_stream_keepalive_ms, @default_keepalive_ms)
+
+    timer = Process.send_after(self(), {:keepalive, token}, interval)
+    Process.put(@keepalive_key, {timer, token, stage})
+  end
+
+  # Only a connection that has connected keeps a keepalive.
+  defp rearm_keepalive do
+    if Process.get(@keepalive_key), do: arm_keepalive(:quiet)
   end
 end

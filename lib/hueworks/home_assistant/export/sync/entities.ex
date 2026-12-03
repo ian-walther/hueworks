@@ -27,7 +27,34 @@ defmodule Hueworks.HomeAssistant.Export.Sync.Entities do
   def publish_one(publish_fun, kind, id, config)
       when is_function(publish_fun, 3) and kind in [:light, :group] and is_integer(id) do
     if Config.export_enabled?(config) and Config.lights_enabled?(config) do
-      Publisher.sync_entity_payloads(publish_fun, kind, Entities.fetch_entity(kind, id), config)
+      entity = Entities.fetch_entity(kind, id)
+
+      # A row that stopped being exportable (disabled, linked, or set to none) is removed.
+      if Entities.exportable?(entity) do
+        Publisher.sync_entity_payloads(publish_fun, kind, entity, config)
+      else
+        Publisher.unpublish_entity_payloads(publish_fun, kind, id, config)
+      end
+    else
+      :ok
+    end
+  end
+
+  @doc """
+  For a state report: publishes an exported light or group and does nothing for one that is
+  not exported. Its removal from Home Assistant happens once, when the change that made it
+  not exported is saved (`publish_one/4`), not on every report.
+  """
+  def publish_exported(publish_fun, kind, id, config)
+      when is_function(publish_fun, 3) and kind in [:light, :group] and is_integer(id) do
+    if Config.export_enabled?(config) and Config.lights_enabled?(config) do
+      entity = Entities.fetch_entity(kind, id)
+
+      if Entities.exportable?(entity) do
+        Publisher.sync_entity_payloads(publish_fun, kind, entity, config)
+      else
+        :ok
+      end
     else
       :ok
     end

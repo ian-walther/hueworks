@@ -4,12 +4,22 @@ defmodule HueworksWeb.LightsLive.FilterState do
   alias HueworksWeb.FilterPrefs
   alias Hueworks.Util
 
-  def param_updates(params) when is_map(params) do
+  # URL filters are parsed the way the menus' events are, so a filter given in the URL
+  # filters the list on the first visit and only a valid value is stored.
+  def param_updates(params, areas) when is_map(params) do
     %{}
-    |> maybe_put_param(:group_filter, params["group_filter"])
-    |> maybe_put_param(:light_filter, params["light_filter"])
-    |> maybe_put_param(:group_area_filter, params["group_area_filter"])
-    |> maybe_put_param(:light_area_filter, params["light_area_filter"])
+    |> maybe_put_param(:group_filter, params["group_filter"], &Util.parse_filter/1)
+    |> maybe_put_param(:light_filter, params["light_filter"], &Util.parse_filter/1)
+    |> maybe_put_param(
+      :group_area_filter,
+      params["group_area_filter"],
+      &normalize_area_filter(&1, areas)
+    )
+    |> maybe_put_param(
+      :light_area_filter,
+      params["light_area_filter"],
+      &normalize_area_filter(&1, areas)
+    )
   end
 
   def event_updates("set_group_filter", %{"group_filter" => filter}, _areas) do
@@ -56,7 +66,7 @@ defmodule HueworksWeb.LightsLive.FilterState do
     |> Util.normalize_area_filter(areas)
   end
 
-  defp maybe_put_param(acc, _key, nil), do: acc
-  defp maybe_put_param(acc, _key, ""), do: acc
-  defp maybe_put_param(acc, key, value), do: Map.put(acc, key, value)
+  defp maybe_put_param(acc, _key, nil, _parse), do: acc
+  defp maybe_put_param(acc, _key, "", _parse), do: acc
+  defp maybe_put_param(acc, key, value, parse), do: Map.put(acc, key, parse.(value))
 end

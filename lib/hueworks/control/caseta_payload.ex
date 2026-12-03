@@ -80,9 +80,16 @@ defmodule Hueworks.Control.CasetaPayload do
     }
   end
 
-  defp supports_level?(%{metadata: %{"type" => type}}) when is_binary(type) do
-    not String.contains?(String.downcase(type), "switch")
-  end
+  @doc """
+  Whether a Lutron zone of this LEAP `DeviceType` takes a level: every type that does not
+  name a switch, ignoring case, and a zone with no type. Import records the same answer as
+  the light's brightness capability.
+  """
+  def dimmable_type?(type) when is_binary(type),
+    do: not String.contains?(String.downcase(type), "switch")
 
+  def dimmable_type?(_type), do: true
+
+  defp supports_level?(%{metadata: %{"type" => type}}), do: dimmable_type?(type)
   defp supports_level?(_light), do: true
 end

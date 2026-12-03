@@ -321,7 +321,12 @@ defmodule Hueworks.Import.ReimportPlanTest do
       build_plan(normalized_import, normalized_db, [])
 
     assert statuses.lights["zone-2"] == :ambiguous_identity
-    assert plan.lights["zone-2"] == %{"selected" => false, "resolution" => "keep_separate"}
+
+    assert plan.lights["zone-2"] == %{
+             "selected" => false,
+             "resolution" => "keep_separate",
+             "expected_external_id" => "caseta-device-2"
+           }
   end
 
   test "build uses HA entity_id as stable identifier" do

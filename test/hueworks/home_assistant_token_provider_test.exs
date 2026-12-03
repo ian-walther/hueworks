@@ -100,6 +100,28 @@ defmodule Hueworks.HomeAssistant.TokenProviderTest do
     assert Bridge.credentials_struct(Repo.get!(Bridge, bridge.id)).auth_status == "ready"
   end
 
+  test "a rejected long-lived token is withheld until reauthorization replaces it", %{
+    server: server
+  } do
+    bridge = insert_ha_bridge!(%{"token" => "revoked"})
+
+    assert {:error, :reauthorization_required} = TokenProvider.refresh(bridge.id, server)
+    assert {:error, :reauthorization_required} = TokenProvider.token_for(bridge.id, server)
+
+    # What the Home Assistant authorization callback saves for an existing bridge.
+    bridge
+    |> Bridge.changeset(%{
+      credentials:
+        expired_oauth_credentials()
+        |> Map.put("access_token", "reauthorized")
+        |> Map.put("expires_at", System.system_time(:second) + 1800)
+        |> Map.put("token", nil)
+    })
+    |> Repo.update!()
+
+    assert {:ok, "reauthorized"} = TokenProvider.token_for(bridge.id, server)
+  end
+
   defmodule HTTPClient do
     def post(_url, _body, _headers, _opts) do
       counter = Application.fetch_env!(:hueworks, :home_assistant_auth_refresh_counter)

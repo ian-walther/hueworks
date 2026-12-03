@@ -154,10 +154,28 @@
       "name": "ZHA Group Members",
       "members": [
         {
-          "ieee": "00:aa:bb:cc:dd:ee"
+          "endpoint_id": 11,
+          "device": {
+            "ieee": "00:aa:bb:cc:dd:ee"
+          },
+          "entities": [
+            {
+              "entity_id": "light.office_lamp",
+              "name": "Office Lamp"
+            }
+          ]
         },
         {
-          "ieee": "11:22:33:44:55:66"
+          "endpoint_id": 1,
+          "device": {
+            "ieee": "11:22:33:44:55:66"
+          },
+          "entities": [
+            {
+              "entity_id": "light.kitchen_lamp",
+              "name": "Kitchen Lamp"
+            }
+          ]
         }
       ]
     },
@@ -166,7 +184,11 @@
       "name": "ZHA Group Missing",
       "members": [
         {
-          "device_ieee": "11:22:33:44:55:66"
+          "endpoint_id": 1,
+          "device": {
+            "ieee": "11:22:33:44:55:66"
+          },
+          "entities": []
         }
       ]
     }

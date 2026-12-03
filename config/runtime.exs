@@ -1,5 +1,13 @@
 import Config
 
+# One parser for the integer variables, so a typo names the variable and its value.
+integer_env! = fn name, value ->
+  case value |> String.trim() |> Integer.parse() do
+    {integer, ""} -> integer
+    _other -> raise "#{name} must be an integer, got: #{inspect(value)}"
+  end
+end
+
 advanced_debug_logging =
   System.get_env("ADVANCED_DEBUG_LOGGING", "false")
   |> String.downcase()
@@ -39,7 +47,10 @@ end
 
 homekit_data_path = System.get_env("HOMEKIT_DATA_PATH")
 
-if is_binary(homekit_data_path) and String.trim(homekit_data_path) != "" do
+# Tests keep the temporary path from config/test.exs, so an exported HOMEKIT_DATA_PATH
+# never has the suite write identity files and pairing stores into a real data directory.
+if config_env() != :test and is_binary(homekit_data_path) and
+     String.trim(homekit_data_path) != "" do
   config :hueworks, :homekit_data_path, String.trim(homekit_data_path)
 end
 
@@ -49,7 +60,7 @@ homekit_port =
       Application.get_env(:hueworks, :homekit_port, 51_827)
 
     value ->
-      String.to_integer(value)
+      integer_env!.("HOMEKIT_PORT", value)
   end
 
 config :hueworks, :homekit_port, homekit_port
@@ -63,9 +74,13 @@ homekit_mdns_host =
 if is_binary(homekit_mdns_host) and homekit_mdns_host != "" do
   config :hueworks, :homekit_mdns_host, homekit_mdns_host
 
-  config :mdns_lite,
-    hosts: [homekit_mdns_host],
-    ipv4_only: true
+  # An I/O-disabled instance keeps the empty host list set above, so a verification copy
+  # never answers for the live instance's name.
+  unless runtime_io_disabled do
+    config :mdns_lite,
+      hosts: [homekit_mdns_host],
+      ipv4_only: true
+  end
 end
 
 # Runtime configuration (can read from environment variables)
@@ -83,7 +98,7 @@ if config_env() == :prod do
 
   config :hueworks, Hueworks.Repo,
     database: database_path,
-    pool_size: String.to_integer(System.get_env("POOL_SIZE") || "5")
+    pool_size: integer_env!.("POOL_SIZE", System.get_env("POOL_SIZE") || "5")
 
   secret_key_base =
     System.get_env("SECRET_KEY_BASE") ||
@@ -92,8 +107,16 @@ if config_env() == :prod do
       You can generate one by calling: mix phx.gen.secret
       """
 
+  # The cookie session store refuses a shorter secret on every browser request.
+  if byte_size(secret_key_base) < 64 do
+    raise """
+    environment variable SECRET_KEY_BASE must be at least 64 bytes long (got #{byte_size(secret_key_base)}).
+    You can generate one by calling: mix phx.gen.secret
+    """
+  end
+
   host = System.get_env("PHX_HOST") || "localhost"
-  port = String.to_integer(System.get_env("PORT") || "4000")
+  port = integer_env!.("PORT", System.get_env("PORT") || "4000")
 
   scheme =
     System.get_env("PHX_SCHEME", "http")
@@ -113,12 +136,15 @@ if config_env() == :prod do
       value ->
         case String.trim(value) do
           "" -> default_url_port
-          normalized -> String.to_integer(normalized)
+          normalized -> integer_env!.("PHX_URL_PORT", normalized)
         end
     end
 
+  # The live socket accepts the configured host, localhost, `.local` names, and private
+  # addresses, so the default install works from another device on the LAN.
   config :hueworks, HueworksWeb.Endpoint,
     url: [host: host, port: url_port, scheme: scheme],
     http: [ip: {0, 0, 0, 0, 0, 0, 0, 0}, port: port],
+    check_origin: {HueworksWeb.OriginCheck, :allowed?, []},
     secret_key_base: secret_key_base
 end

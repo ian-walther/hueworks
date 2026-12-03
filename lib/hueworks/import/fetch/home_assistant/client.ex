@@ -20,10 +20,28 @@ defmodule Hueworks.Import.Fetch.HomeAssistant.Client do
     url = Host.websocket_url(host, "/api/websocket")
     state = %{@default_state | token: token}
 
-    with {:ok, pid} <- WebSockex.start_link(url, __MODULE__, state),
-         :ok <- await_authenticated(pid) do
-      {:ok, pid}
+    with {:ok, pid} <- WebSockex.start_link(url, __MODULE__, state) do
+      case await_authenticated(pid) do
+        :ok ->
+          {:ok, pid}
+
+        error ->
+          close(pid)
+          error
+      end
     end
+  end
+
+  @doc """
+  Closes the connection and detaches it from the caller.
+
+  WebSockex has no stop call and ignores a `:normal` exit signal, so the client is asked to
+  close itself, which exits `:normal`. It is unlinked first, so nothing that happens to the
+  connection while it closes reaches the caller.
+  """
+  def close(pid) when is_pid(pid) do
+    Process.unlink(pid)
+    WebSockex.cast(pid, :close)
   end
 
   def request(pid, type, params \\ %{}) do
@@ -59,6 +77,8 @@ defmodule Hueworks.Import.Fetch.HomeAssistant.Client do
       {:ok, %{state | queue: queue}}
     end
   end
+
+  def handle_cast(:close, state), do: {:close, state}
 
   def handle_cast({:await_authenticated, ref, from}, state) do
     state = normalize_state(state)

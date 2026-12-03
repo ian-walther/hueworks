@@ -118,22 +118,49 @@ defmodule Hueworks.HomeAssistant.Export.Messages.State do
     end
   end
 
+  # The selector's own "no scene" payloads; a scene labelled like one could not be picked.
+  @reserved_option_labels ["Manual", "None", ""]
+
+  @doc "Whether a selector payload means \"no scene\". No scene's option label is one."
+  def no_scene_option?(label), do: label in @reserved_option_labels
+
+  # Labels are trimmed, since a command payload is. One that is reserved or shared with
+  # another scene after trimming gets the scene's ID as a suffix. A plain label that then
+  # equals another option's label (a scene named like another's suffixed label) takes its
+  # own ID too, so every option is unique and the same on every publish.
   def area_scene_options(scenes) when is_list(scenes) do
-    duplicate_counts = Enum.frequencies_by(scenes, &scene_name/1)
+    duplicate_counts = Enum.frequencies_by(scenes, &option_base_label/1)
 
-    Enum.map(scenes, fn scene ->
-      base_name = scene_name(scene)
+    scenes
+    |> Enum.map(fn scene ->
+      base_label = option_base_label(scene)
 
-      label =
-        if duplicate_counts[base_name] > 1 do
-          "#{base_name} (##{scene.id})"
-        else
-          base_name
-        end
-
-      %AreaSceneOption{label: label, scene: scene}
+      if duplicate_counts[base_label] > 1 or base_label in @reserved_option_labels,
+        do: {scene, suffixed_label(scene)},
+        else: {scene, base_label}
     end)
+    |> unique_labels()
+    |> Enum.map(fn {scene, label} -> %AreaSceneOption{label: label, scene: scene} end)
   end
+
+  # A suffixed label carries its scene's own ID, so two of them never match; only plain
+  # labels can collide, and each round suffixes the colliding ones.
+  defp unique_labels(labelled) do
+    counts = Enum.frequencies_by(labelled, &elem(&1, 1))
+
+    {labelled, changed?} =
+      Enum.map_reduce(labelled, false, fn {scene, label} = pair, changed? ->
+        if counts[label] > 1 and label != suffixed_label(scene),
+          do: {{scene, suffixed_label(scene)}, true},
+          else: {pair, changed?}
+      end)
+
+    if changed?, do: unique_labels(labelled), else: labelled
+  end
+
+  defp suffixed_label(scene), do: String.trim("#{option_base_label(scene)} (##{scene.id})")
+
+  defp option_base_label(scene), do: scene |> scene_name() |> String.trim()
 
   defp fetch_state_value(state, key) when is_map(state) and is_atom(key) do
     Map.get(state, key)
@@ -188,7 +215,8 @@ defmodule Hueworks.HomeAssistant.Export.Messages.State do
   defp normalize_xy_value(value) do
     case Util.to_number(value) do
       nil -> nil
-      number -> Float.round(number, 4)
+      # JSON has one number type, so a whole-number coordinate decodes as an integer.
+      number -> Float.round(number / 1, 4)
     end
   end
 

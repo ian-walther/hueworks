@@ -45,9 +45,14 @@ defmodule Hueworks.Import.SpaceSuggestions do
         ha_normalized
       ) do
     ha_lights = Normalize.fetch(ha_normalized, :lights) || []
-    ha_mappings = ExternalSpaces.mapping_ids_for_bridge(ha_bridge)
+
+    ha_spaces = %{
+      mappings: ExternalSpaces.mapping_ids_for_bridge(ha_bridge),
+      ignored: ExternalSpaces.ignored_identities_for_bridge(ha_bridge)
+    }
+
     native_mappings = ExternalSpaces.mapping_ids_for_bridge(native_bridge)
-    matches = match_native_lights(native_normalized, ha_lights, ha_mappings)
+    matches = match_native_lights(native_normalized, ha_lights, ha_spaces)
 
     spaces =
       native_normalized
@@ -68,7 +73,7 @@ defmodule Hueworks.Import.SpaceSuggestions do
     }
   end
 
-  defp match_native_lights(native_normalized, ha_lights, ha_mappings) do
+  defp match_native_lights(native_normalized, ha_lights, ha_spaces) do
     ha_index = build_identifier_index(ha_lights)
 
     native_normalized
@@ -76,11 +81,11 @@ defmodule Hueworks.Import.SpaceSuggestions do
     |> Kernel.||([])
     |> Map.new(fn native_light ->
       source_id = Normalize.entity_source_id(native_light)
-      {source_id, match_light(native_light, ha_lights, ha_index, ha_mappings)}
+      {source_id, match_light(native_light, ha_lights, ha_index, ha_spaces)}
     end)
   end
 
-  defp match_light(native_light, ha_lights, ha_index, ha_mappings) do
+  defp match_light(native_light, ha_lights, ha_index, ha_spaces) do
     candidate_ids =
       @identifier_keys
       |> Enum.flat_map(fn key ->
@@ -97,7 +102,7 @@ defmodule Hueworks.Import.SpaceSuggestions do
 
       [ha_source_id] ->
         ha_light = Enum.find(ha_lights, &(Normalize.entity_source_id(&1) == ha_source_id))
-        mapped_evidence = mapped_evidence(ha_light, ha_mappings)
+        mapped_evidence = mapped_evidence(ha_light, ha_spaces)
 
         %{
           status: mapped_evidence.status,
@@ -176,11 +181,14 @@ defmodule Hueworks.Import.SpaceSuggestions do
     }
   end
 
-  defp mapped_evidence(nil, _mappings) do
+  defp mapped_evidence(nil, _ha_spaces) do
     %{status: :unmatched, target_area_id: nil, space_evidence: []}
   end
 
-  defp mapped_evidence(ha_light, mappings) do
+  # The first referenced space with a mapping places the light, unless the light's own space
+  # (its `direct` reference) is ignored: an ignored space gives no placement, also under a
+  # mapped Floor.
+  defp mapped_evidence(ha_light, %{mappings: mappings, ignored: ignored}) do
     evidence =
       ha_light
       |> Normalize.entity_space_refs()
@@ -197,9 +205,15 @@ defmodule Hueworks.Import.SpaceSuggestions do
         }
       end)
 
-    case Enum.find(evidence, &is_integer(&1.area_id)) do
-      nil -> %{status: :unmapped, target_area_id: nil, space_evidence: evidence}
-      selected -> %{status: :matched, target_area_id: selected.area_id, space_evidence: evidence}
+    own_space_ignored? =
+      Enum.any?(evidence, &(&1.relationship == "direct" and MapSet.member?(ignored, &1.identity)))
+
+    case not own_space_ignored? && Enum.find(evidence, &is_integer(&1.area_id)) do
+      selected when is_map(selected) ->
+        %{status: :matched, target_area_id: selected.area_id, space_evidence: evidence}
+
+      _none ->
+        %{status: :unmapped, target_area_id: nil, space_evidence: evidence}
     end
   end
 

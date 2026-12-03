@@ -3,12 +3,38 @@ defmodule Hueworks.HomeAssistant.Export.Sync do
 
   alias Hueworks.HomeAssistant.Export.Entities
   alias Hueworks.HomeAssistant.Export.Config
+  alias Hueworks.HomeAssistant.Export.Messages
   alias Hueworks.HomeAssistant.Export.Sync.Entities, as: EntitySync
   alias Hueworks.HomeAssistant.Export.Sync.PresenceInputs, as: PresenceInputSync
   alias Hueworks.HomeAssistant.Export.Sync.Areas, as: AreaSync
   alias Hueworks.HomeAssistant.Export.Sync.Scenes, as: SceneSync
   alias Hueworks.HomeAssistant.Export.Sync.Settings, as: SettingSync
   alias Hueworks.Schemas.Scene
+
+  @doc """
+  Deletes any retained message on every scene, Area selector, Presence Input, light, and
+  group command topic (both the light and the switch form), so a subscription made after
+  this has nothing to replay. A retained message is never a command.
+  """
+  def clear_retained_commands(publish_fun) when is_function(publish_fun, 3) do
+    ids = Entities.command_target_ids()
+
+    [
+      Enum.map(ids.scenes, &Messages.command_topic/1),
+      Enum.map(ids.areas, &Messages.area_select_command_topic/1),
+      Enum.map(ids.presence_inputs, &Messages.presence_input_command_topic/1),
+      entity_command_topics(:light, ids.lights),
+      entity_command_topics(:group, ids.groups)
+    ]
+    |> List.flatten()
+    |> Enum.each(fn topic -> :ok = publish_fun.(topic, "", retain: true) end)
+  end
+
+  defp entity_command_topics(kind, ids) do
+    Enum.flat_map(ids, fn id ->
+      [Messages.light_command_topic(kind, id), Messages.switch_command_topic(kind, id)]
+    end)
+  end
 
   def publish_all_entities(publish_fun, config) when is_function(publish_fun, 3) do
     :ok = SceneSync.publish_all(publish_fun, config)
@@ -73,6 +99,11 @@ defmodule Hueworks.HomeAssistant.Export.Sync do
     EntitySync.publish_one(publish_fun, kind, id, config)
   end
 
+  def publish_entity_state(publish_fun, kind, id, config)
+      when is_function(publish_fun, 3) and kind in [:light, :group] and is_integer(id) do
+    EntitySync.publish_exported(publish_fun, kind, id, config)
+  end
+
   def publish_groups_for_light(publish_fun, light_id, config)
       when is_function(publish_fun, 3) and is_integer(light_id) do
     EntitySync.publish_groups_for_light(publish_fun, light_id, config)
@@ -121,6 +152,10 @@ defmodule Hueworks.HomeAssistant.Export.Sync do
 
   def unpublish_all_area_selects(publish_fun, config) when is_function(publish_fun, 3) do
     AreaSync.unpublish_all_selects(publish_fun, config)
+  end
+
+  def unpublish_all_presence_inputs(publish_fun, config) when is_function(publish_fun, 3) do
+    PresenceInputSync.unpublish_all(publish_fun, config)
   end
 
   def unpublish_all_light_entities(publish_fun, config) when is_function(publish_fun, 3) do

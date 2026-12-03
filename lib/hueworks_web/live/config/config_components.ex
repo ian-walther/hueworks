@@ -97,4 +97,42 @@ defmodule HueworksWeb.ConfigComponents do
     </a>
     """
   end
+
+  @doc """
+  Lists devices the bridge reported that the import deliberately leaves out, with the
+  reason for each (`Hueworks.Import.Normalize.skipped/1`). Renders nothing when empty.
+  """
+  attr(:entries, :list, required: true)
+
+  def not_imported(assigns) do
+    ~H"""
+    <section
+      :if={@entries != []}
+      class="hw-panel hw-review-section"
+      id="not-imported"
+      aria-label="Not imported"
+    >
+      <header class="hw-review-section-header">
+        <div>
+          <p class="hw-eyebrow">Left out</p>
+          <h2>Not imported</h2>
+          <p>The bridge reported these devices, but HueWorks does not import them.</p>
+        </div>
+        <span class="hw-count"><%= length(@entries) %></span>
+      </header>
+      <div class="hw-review-rows">
+        <article
+          :for={entry <- @entries}
+          class="hw-tile hw-review-row"
+          id={"not-imported-#{entry.source_id}"}
+        >
+          <div class="hw-review-entity">
+            <h4><%= entry.name %></h4>
+            <p><%= entry.source_id %> · <%= entry.reason %></p>
+          </div>
+        </article>
+      </div>
+    </section>
+    """
+  end
 end

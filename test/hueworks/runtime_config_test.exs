@@ -4,7 +4,7 @@ defmodule Hueworks.RuntimeConfigTest do
   test "production endpoint URL uses the configured public scheme" do
     env = %{
       "DATABASE_PATH" => "/tmp/hueworks-runtime-config-test.db",
-      "SECRET_KEY_BASE" => "a_secure_runtime_config_test_value",
+      "SECRET_KEY_BASE" => String.duplicate("a_secure_runtime_config_test_value", 2),
       "PHX_HOST" => "hueworks.home",
       "PHX_SCHEME" => "http"
     }

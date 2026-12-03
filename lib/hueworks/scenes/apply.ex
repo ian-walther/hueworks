@@ -8,6 +8,7 @@ defmodule Hueworks.Scenes.Apply do
   alias Hueworks.Scenes.Components
   alias Hueworks.Scenes.Intent
   alias Hueworks.Scenes.Intent.BuildOptions
+  alias Hueworks.Scenes.Membership
   alias Hueworks.Schemas.Scene
 
   def activate_scene(scene_or_id, opts \\ [])
@@ -42,6 +43,26 @@ defmodule Hueworks.Scenes.Apply do
     end
   end
 
+  # A scene applies only to lights in its own Area that are enabled and are not linked
+  # duplicates. Join rows stay: a light moved back, re-enabled, or unlinked is picked up
+  # again. A light moved to another Area after authoring must not be driven by this scene.
+  defp drop_inapplicable_lights(%Scene{} = scene) do
+    components =
+      Enum.map(scene.scene_components, fn component ->
+        lights = Enum.filter(component.lights, &Membership.applies?(&1, scene.area_id))
+        kept = MapSet.new(lights, & &1.id)
+
+        %{
+          component
+          | lights: lights,
+            scene_component_lights:
+              Enum.filter(component.scene_component_lights, &MapSet.member?(kept, &1.light_id))
+        }
+      end)
+
+    %{scene | scene_components: components}
+  end
+
   def apply_scene(%Scene{} = scene, opts \\ []) do
     scene =
       scene
@@ -55,6 +76,7 @@ defmodule Hueworks.Scenes.Apply do
         ],
         force: true
       )
+      |> drop_inapplicable_lights()
       |> attach_effective_light_states()
 
     intent_opts =

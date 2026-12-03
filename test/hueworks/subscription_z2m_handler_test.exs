@@ -205,7 +205,7 @@ defmodule Hueworks.Subscription.Z2MHandlerTest do
     assert %{power: :on, kelvin: 3043} = State.get(:light, light.id)
   end
 
-  test "handler prefers xy in the 2600-2700 crossover band even when z2m reports color_temp mode" do
+  test "handler reads an xy-mode report in the 2600-2700 crossover band from its xy" do
     area = Repo.insert!(%Area{name: "Color Temp Crossover"})
 
     bridge =
@@ -241,7 +241,7 @@ defmodule Hueworks.Subscription.Z2MHandlerTest do
         ["zigbee2mqtt", "cabinet_crossover"],
         Jason.encode!(%{
           "state" => "ON",
-          "color_mode" => "color_temp",
+          "color_mode" => "xy",
           "color" => %{"x" => x, "y" => y},
           "color_temp_kelvin" => 3479
         }),

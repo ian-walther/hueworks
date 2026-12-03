@@ -234,7 +234,7 @@ defmodule Hueworks.Import.ReviewPlan do
   def apply_area_merge_defaults(plan, normalized, areas) do
     area_entries = normalized_entries(normalized, :areas)
     area_ids = entity_ids(area_entries)
-    put_area_actions(plan, area_ids, "check", normalized, areas)
+    put_area_actions(plan, area_ids, "default", normalized, areas)
   end
 
   def destructive_resolutions(plan) do
@@ -294,7 +294,7 @@ defmodule Hueworks.Import.ReviewPlan do
     updated =
       Enum.reduce(area_ids, plan_areas, fn area_id, acc ->
         current = Map.get(acc, area_id, %{})
-        new_attrs = area_action_for(area_id, action, normalized, areas)
+        new_attrs = area_action_for(area_id, action, current, normalized, areas)
         Map.put(acc, area_id, Map.merge(current, new_attrs))
       end)
 
@@ -313,11 +313,38 @@ defmodule Hueworks.Import.ReviewPlan do
     Map.put(plan, key, updated)
   end
 
-  defp area_action_for(_area_id, "skip", _normalized, _areas) do
-    %{"action" => "skip", "target_area_id" => nil}
+  # Unchecking skips the area and remembers the create or merge choice it had, destination
+  # included, so checking it again restores that choice. Checking leaves a create or merge
+  # choice as it is, and keeps an area skipped because its source space is ignored; only
+  # an area with nothing remembered takes the name-based default. "default" is the load-time
+  # pass over a fresh plan, which always takes the name-based default.
+  defp area_action_for(_area_id, "skip", current, _normalized, _areas) do
+    case Normalize.fetch(current, :action) do
+      action when action in ["create", "merge"] ->
+        %{"action" => "skip", "checked_action" => action}
+
+      _ ->
+        %{"action" => "skip"}
+    end
   end
 
-  defp area_action_for(area_id, _action, normalized, areas) do
+  defp area_action_for(area_id, "check", current, normalized, areas) do
+    cond do
+      Normalize.fetch(current, :action) in ["create", "merge"] ->
+        %{}
+
+      Normalize.fetch(current, :checked_action) in ["create", "merge"] ->
+        %{"action" => Normalize.fetch(current, :checked_action)}
+
+      Normalize.fetch(current, :ignored) == true ->
+        %{}
+
+      true ->
+        area_action_for(area_id, "default", current, normalized, areas)
+    end
+  end
+
+  defp area_action_for(area_id, "default", _current, normalized, areas) do
     area_entries = normalized_entries(normalized, :areas)
     source_id = Normalize.normalize_source_id(area_id)
 
@@ -451,7 +478,7 @@ defmodule Hueworks.Import.ReviewPlan do
   defp selection_map(_value), do: %{"selected" => true}
 
   defp resolution_selected?(resolution),
-    do: resolution in ["import", "import_real", "import_hidden_duplicate"]
+    do: resolution in ["import", "import_real", "import_hidden_duplicate", "same_entity"]
 
   defp blank_to_nil(""), do: nil
   defp blank_to_nil(value), do: value

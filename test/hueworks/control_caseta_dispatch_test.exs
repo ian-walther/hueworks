@@ -186,7 +186,7 @@ defmodule Hueworks.Control.CasetaDispatchTest do
       )
 
     plan = Planner.plan_area(area.id, %{{:light, light.id} => desired}, operation: operation)
-    assert [%{apply_opts: %{transition_ms: 245}}] = plan
+    assert [%{apply_opts: %{transition_ms: 250}}] = plan
     assert :ok = Executor.enqueue(plan, server: executor)
     Executor.tick(executor, force: true)
 

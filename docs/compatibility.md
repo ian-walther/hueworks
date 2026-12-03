@@ -24,12 +24,15 @@
 - Connection validation performs a read-only LEAP request.
 - HueWorks sends explicit on, off, and brightness fades to recognized LEAP dimmers. After brightness scaling, positive durations round to the nearest whole second with a one-second minimum. Half seconds round up. Zero or unset durations use the device's default fade. Physical fade behavior still needs validation on hardware. [LEAP duration format](https://github.com/gurumitts/pylutron-caseta/blob/v0.30.1/src/pylutron_caseta/smartbridge.py#L1440-L1447)
 - Guided certificate acquisition is not yet implemented; certificate upload remains a pre-release setup limitation.
+- Fan speed controllers and window coverings (shades, blinds, drapes) are not imported; the import review lists them under "Not imported".
 
 ### Home Assistant Import
 
 - Official local mDNS instance discovery is supported.
 - Browser authorization stores refreshable credentials and is the normal setup path. A manually supplied long-lived access token remains a non-refreshable fallback.
 - Import supports light entities, supported groups, areas, ZHA group metadata, and external scene mapping.
+- Light entities disabled in Home Assistant are not imported; the import review lists them under "Not imported".
+- Light entities with no unique ID in Home Assistant (for example a YAML-configured light without `unique_id`) are not imported, because nothing would recognize them again after a rename; the import review lists them under "Not imported". Add a `unique_id` to the entity's YAML to import it.
 - Import native Hue, Caseta, and Zigbee2MQTT bridges before Home Assistant. Reverse ordering can leave visible wrapper/native twins that require later cleanup.
 
 ### Zigbee2MQTT
@@ -37,6 +40,7 @@
 - Plain MQTT on TCP is supported, with optional username/password and custom base topic.
 - Setup validates retained `bridge/devices` and `bridge/groups` JSON before saving.
 - MQTT-over-TLS is not currently supported.
+- Multi-channel devices (multi-gang dimmers, multi-channel LED controllers) are not imported; the import review lists them under "Not imported". Importing each channel as its own light is not yet supported.
 - Broker discovery is not guaranteed; manual broker configuration remains authoritative.
 
 ## Integrations
@@ -51,7 +55,7 @@
 
 - On/off behavior is the stable capability.
 - Brightness, color, and color temperature are available for entities that support them. Writes are answered immediately and applied off the HomeKit request path. Brightness has been used against Apple Home on hardware; color, temperature, and identity survival across topology changes have not yet been verified there, so treat those as beta.
-- Brightness, color, and temperature writes are refused while a HueWorks scene is active in the area; the scene owns those attributes.
+- Brightness, color, and temperature writes are refused for a light the HueWorks scene active in its area covers; the scene owns those attributes. A brightness write that would switch such a light off (0) or on (to a light that is off) is a power request and is accepted; the scene sets the level. A light the active scene does not cover (one that joined the area after the scene was last saved) takes the written values as if no scene were active.
 - Color temperature is published over 2000 K to 7142 K and clamped to each entity's calibrated range when applied.
 - Color and temperature should not be treated as release-quality behavior.
 - Docker requires the HomeKit host-network overlay for reliable mDNS advertisement on Linux.

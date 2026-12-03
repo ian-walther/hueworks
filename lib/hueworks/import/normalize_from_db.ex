@@ -26,6 +26,7 @@ defmodule Hueworks.Import.NormalizeFromDb do
 
     %{
       schema_version: Normalize.schema_version(),
+      rows: %{lights: rows(Light, bridge.id), groups: rows(Group, bridge.id)},
       bridge: %{
         id: bridge.id,
         type: bridge.type,
@@ -38,6 +39,48 @@ defmodule Hueworks.Import.NormalizeFromDb do
       groups: groups,
       lights: lights,
       memberships: memberships
+    }
+  end
+
+  # Every stored row of the bridge as the reimport plan matches it: by its own `source_id`
+  # and `external_id` columns, the way review and apply do, including rows imported before
+  # `normalized_json` existed (they hold NULL there). `entry` is the stored normalized entry,
+  # or one built from the columns when there is none, for the details of a removed row.
+  defp rows(schema, bridge_id) do
+    Repo.all(
+      from(r in schema,
+        where: r.bridge_id == ^bridge_id,
+        order_by: [asc: r.id],
+        select: %{
+          id: r.id,
+          source: r.source,
+          source_id: r.source_id,
+          external_id: r.external_id,
+          name: r.name,
+          metadata: r.metadata,
+          normalized_json: r.normalized_json
+        }
+      )
+    )
+    |> Enum.map(fn row ->
+      %{
+        id: row.id,
+        source_id: row.source_id,
+        external_id: row.external_id,
+        metadata: row.metadata || %{},
+        entry: row_entry(row)
+      }
+    end)
+  end
+
+  defp row_entry(%{normalized_json: json}) when is_map(json), do: normalize_cached_entry(json)
+
+  defp row_entry(row) do
+    %{
+      "source" => row.source && Atom.to_string(row.source),
+      "source_id" => row.source_id,
+      "name" => row.name,
+      "metadata" => row.metadata || %{}
     }
   end
 

@@ -188,6 +188,14 @@ defmodule Hueworks.Util do
 
   def normalize_area_filter(_area_id, _areas), do: "all"
 
+  def format_reason(%Ecto.Changeset{} = changeset) do
+    changeset
+    |> changeset_errors()
+    |> Enum.map_join("; ", fn {field, message} ->
+      "#{String.replace(field, "_", " ")} #{message}"
+    end)
+  end
+
   def format_reason(reason), do: inspect(reason)
 
   def default_bridge_name("hue"), do: "Hue Bridge"
@@ -197,12 +205,7 @@ defmodule Hueworks.Util do
   def default_bridge_name(_type), do: "Bridge"
 
   def format_changeset_error(changeset) do
-    errors =
-      Ecto.Changeset.traverse_errors(changeset, fn {message, opts} ->
-        Enum.reduce(opts, message, fn {key, value}, acc ->
-          String.replace(acc, "%{#{key}}", to_string(value))
-        end)
-      end)
+    errors = Ecto.Changeset.traverse_errors(changeset, &interpolate_error/1)
 
     if duplicate_bridge_error?(errors) do
       "Bridge with this type and host already exists."
@@ -212,13 +215,20 @@ defmodule Hueworks.Util do
   end
 
   def changeset_errors(changeset) do
-    Ecto.Changeset.traverse_errors(changeset, fn {message, opts} ->
-      Enum.reduce(opts, message, fn {key, value}, acc ->
-        String.replace(acc, "%{#{key}}", to_string(value))
-      end)
-    end)
+    Ecto.Changeset.traverse_errors(changeset, &interpolate_error/1)
     |> Enum.flat_map(fn {field, messages} ->
       Enum.map(List.wrap(messages), fn message -> {Atom.to_string(field), message} end)
+    end)
+  end
+
+  # Only the keys the message names are interpolated. Other options can hold terms with
+  # no `String.Chars` (an `Ecto.Enum` cast error carries a tuple).
+  defp interpolate_error({message, opts}) do
+    Regex.replace(~r"%{(\w+)}", message, fn placeholder, key ->
+      case Enum.find(opts, fn {opt_key, _value} -> Atom.to_string(opt_key) == key end) do
+        {_opt_key, value} -> to_string(value)
+        nil -> placeholder
+      end
     end)
   end
 

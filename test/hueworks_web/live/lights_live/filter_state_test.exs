@@ -3,13 +3,33 @@ defmodule HueworksWeb.LightsLive.FilterStateTest do
 
   alias HueworksWeb.LightsLive.FilterState
 
-  test "param_updates keeps only nonblank filter params" do
-    assert %{group_filter: "kitchen", light_area_filter: "5"} =
-             FilterState.param_updates(%{
-               "group_filter" => "kitchen",
+  test "param_updates keeps only nonblank filter params and parses them like the menus" do
+    areas = [%{id: 5}]
+
+    assert FilterState.param_updates(
+             %{
+               "group_filter" => "hue",
                "light_filter" => "",
-               "light_area_filter" => "5"
-             })
+               "light_area_filter" => "5",
+               "group_area_filter" => "999"
+             },
+             areas
+           ) == %{group_filter: "hue", light_area_filter: 5, group_area_filter: "all"}
+
+    assert FilterState.param_updates(
+             %{
+               "group_filter" => "kitchen",
+               "light_filter" => ["hue"],
+               "light_area_filter" => %{"id" => "5"},
+               "group_area_filter" => "unassigned"
+             },
+             areas
+           ) == %{
+             group_filter: "all",
+             light_filter: "all",
+             light_area_filter: "all",
+             group_area_filter: "unassigned"
+           }
   end
 
   test "event_updates normalizes area filters against known areas" do

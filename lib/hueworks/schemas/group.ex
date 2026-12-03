@@ -12,6 +12,7 @@ defmodule Hueworks.Schemas.Group do
     belongs_to(:parent_group, __MODULE__)
     belongs_to(:canonical_group, __MODULE__)
     field(:supports_color, :boolean, default: false)
+    field(:supports_brightness, :boolean, default: true)
     field(:supports_temp, :boolean, default: false)
     field(:reported_min_kelvin, :integer)
     field(:reported_max_kelvin, :integer)
@@ -43,6 +44,7 @@ defmodule Hueworks.Schemas.Group do
       :parent_group_id,
       :canonical_group_id,
       :supports_color,
+      :supports_brightness,
       :supports_temp,
       :reported_min_kelvin,
       :reported_max_kelvin,
@@ -74,6 +76,7 @@ defmodule Hueworks.Schemas.Group do
       end
     end)
     |> validate_actual_kelvin_source()
+    |> Hueworks.Schemas.KelvinCalibration.validate()
     |> unique_constraint([:bridge_id, :source_id])
   end
 

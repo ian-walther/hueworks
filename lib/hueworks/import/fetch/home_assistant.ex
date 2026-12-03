@@ -27,25 +27,27 @@ defmodule Hueworks.Import.Fetch.HomeAssistant do
       Logger.info("Connecting to Home Assistant...")
     end
 
-    {:ok, pid} = connect_client(bridge, token)
+    with_client(bridge, token, client_module(), &read_snapshot(&1, bridge, log?))
+  end
 
+  defp read_snapshot(pid, bridge, log?) do
     if log? do
       Logger.info("Fetching entity registry...")
     end
 
-    entity_registry = get_entity_registry(pid)
+    entity_registry = required_read!(pid, bridge.host, "config/entity_registry/list")
 
     if log? do
       Logger.info("Fetching device registry...")
     end
 
-    device_registry = get_device_registry(pid)
+    device_registry = required_read!(pid, bridge.host, "config/device_registry/list")
 
     if log? do
       Logger.info("Fetching area registry...")
     end
 
-    area_registry = get_area_registry(pid)
+    area_registry = required_read!(pid, bridge.host, "config/area_registry/list")
 
     if log? do
       Logger.info("Fetching floor registry...")
@@ -63,7 +65,7 @@ defmodule Hueworks.Import.Fetch.HomeAssistant do
       Logger.info("Fetching light states...")
     end
 
-    states = get_states(pid)
+    states = required_read!(pid, bridge.host, "get_states")
     zone_by_entity_id = zone_by_entity_id(states)
     group_members_by_entity_id = group_members_by_entity_id(states)
     temp_range_by_entity_id = temp_range_by_entity_id(states)
@@ -71,8 +73,15 @@ defmodule Hueworks.Import.Fetch.HomeAssistant do
     light_states = light_state_attributes_by_entity_id(states)
     zha_groups = get_zha_groups(pid)
 
+    # An entity disabled in Home Assistant has no state and can do nothing; it is set
+    # aside here and listed as skipped by the normalizer.
+    {disabled_entries, enabled_registry} =
+      Enum.split_with(entity_registry, fn entry ->
+        String.starts_with?(entry["entity_id"], "light.") and not is_nil(entry["disabled_by"])
+      end)
+
     light_entities =
-      entity_registry
+      enabled_registry
       |> Enum.filter(fn entry ->
         String.starts_with?(entry["entity_id"], "light.")
       end)
@@ -86,7 +95,7 @@ defmodule Hueworks.Import.Fetch.HomeAssistant do
       |> simplify_lights()
 
     group_entities =
-      entity_registry
+      enabled_registry
       |> Enum.filter(fn entry ->
         String.starts_with?(entry["entity_id"], "light.") and
           entry["platform"] in ["group", "light_group"]
@@ -102,6 +111,8 @@ defmodule Hueworks.Import.Fetch.HomeAssistant do
       device_registry: device_registry,
       light_entities: light_entities,
       group_entities: group_entities,
+      disabled_light_entities: simplify_disabled(disabled_entries),
+      unregistered_light_entities: unregistered_lights(states, entity_registry),
       light_states: light_states,
       zha_groups: zha_groups,
       light_count: length(light_entities),
@@ -111,10 +122,9 @@ defmodule Hueworks.Import.Fetch.HomeAssistant do
 
   def fetch_scene_entities_for_bridge(bridge) do
     token = token_for_bridge!(bridge)
-    {:ok, pid} = connect_client(bridge, token, Client)
-    states = get_states(pid)
 
-    states
+    bridge
+    |> with_client(token, Client, &required_read!(&1, bridge.host, "get_states"))
     |> Enum.filter(&is_map/1)
     |> Enum.filter(fn state ->
       entity_id = state["entity_id"] || ""
@@ -122,6 +132,23 @@ defmodule Hueworks.Import.Fetch.HomeAssistant do
     end)
     |> Enum.map(&simplify_scene/1)
     |> Enum.filter(&is_map/1)
+  end
+
+  # The fetch owns its client: the connection is closed when the reads end, on success or on
+  # a raise, so nothing that happens to Home Assistant afterwards reaches the caller (the
+  # import page's process, or the guided-setup refresh task).
+  defp with_client(bridge, token, client, fun) do
+    {:ok, pid} = connect_client(bridge, token, client)
+
+    try do
+      fun.(pid)
+    after
+      close_client(client, pid)
+    end
+  end
+
+  defp close_client(client, pid) do
+    if function_exported?(client, :close, 1), do: client.close(pid)
   end
 
   defp token_for_bridge!(bridge) do
@@ -143,9 +170,7 @@ defmodule Hueworks.Import.Fetch.HomeAssistant do
     end
   end
 
-  defp connect_client(bridge, token, client \\ nil) do
-    client = client || client_module()
-
+  defp connect_client(bridge, token, client) do
     case client.connect(bridge.host, token) do
       {:error, :unauthorized} ->
         with {:ok, refreshed} <- TokenProvider.refresh(bridge) do
@@ -157,25 +182,44 @@ defmodule Hueworks.Import.Fetch.HomeAssistant do
     end
   end
 
-  defp get_entity_registry(pid) do
-    case request(pid, "config/entity_registry/list", %{}) do
-      {:ok, entities} -> entities
-      {:error, _reason} -> []
+  # The entity, device, and area registries and the states are required: an empty list
+  # from a failed read would read as "this Home Assistant has nothing", which reimport and
+  # the External Scenes sync act on. The floor registry (older Home Assistant has none),
+  # the config entries, and `zha/groups` stay optional.
+  @required_reads %{
+    "config/entity_registry/list" => "its entity registry",
+    "config/device_registry/list" => "its device registry",
+    "config/area_registry/list" => "its area registry",
+    "get_states" => "its entity states"
+  }
+
+  defp required_read!(pid, host, type) do
+    what = Map.fetch!(@required_reads, type)
+
+    case request(pid, type, %{}) do
+      {:ok, result} when is_list(result) ->
+        result
+
+      {:ok, _result} ->
+        raise "Home Assistant at #{host} answered with #{what} in a form HueWorks could not read. Retry."
+
+      {:error, reason} ->
+        raise read_failure_message(host, what, reason)
     end
   end
 
-  defp get_device_registry(pid) do
-    case request(pid, "config/device_registry/list", %{}) do
-      {:ok, devices} -> devices
-      {:error, _reason} -> []
-    end
+  defp read_failure_message(host, what, :timeout) do
+    "Home Assistant at #{host} did not return #{what} before the timeout. " <>
+      "Retry once Home Assistant is responsive."
   end
 
-  defp get_area_registry(pid) do
-    case request(pid, "config/area_registry/list", %{}) do
-      {:ok, areas} -> areas
-      {:error, _reason} -> []
-    end
+  defp read_failure_message(host, what, %{"message" => message})
+       when is_binary(message) and message != "" do
+    "Home Assistant at #{host} could not return #{what}: #{message}. Retry."
+  end
+
+  defp read_failure_message(host, what, _reason) do
+    "Home Assistant at #{host} could not return #{what}. Retry."
   end
 
   defp get_floor_registry(pid) do
@@ -188,13 +232,6 @@ defmodule Hueworks.Import.Fetch.HomeAssistant do
   defp get_config_entries(pid) do
     case request(pid, "config_entries/get", %{}) do
       {:ok, entries} when is_list(entries) -> entries
-      _ -> []
-    end
-  end
-
-  defp get_states(pid) do
-    case request(pid, "get_states", %{}) do
-      {:ok, states} when is_list(states) -> states
       _ -> []
     end
   end
@@ -391,6 +428,40 @@ defmodule Hueworks.Import.Fetch.HomeAssistant do
 
   defp device_identifiers(_device), do: []
 
+  defp simplify_disabled(entries) do
+    Enum.map(entries, fn entry ->
+      %{
+        entity_id: entry["entity_id"],
+        name: entry["name"] || entry["original_name"] || entry["entity_id"]
+      }
+    end)
+  end
+
+  # A light configured in YAML without a `unique_id` has a state and no registry entry. It
+  # is not imported (its entity ID changes on rename), and the normalizer lists it as
+  # skipped.
+  defp unregistered_lights(states, entity_registry) do
+    registered =
+      entity_registry
+      |> Enum.filter(&is_map/1)
+      |> MapSet.new(& &1["entity_id"])
+
+    states
+    |> Enum.filter(&is_map/1)
+    |> Enum.filter(fn state ->
+      entity_id = state["entity_id"]
+
+      is_binary(entity_id) and String.starts_with?(entity_id, "light.") and
+        not MapSet.member?(registered, entity_id)
+    end)
+    |> Enum.map(fn state ->
+      %{
+        entity_id: state["entity_id"],
+        name: get_in(state, ["attributes", "friendly_name"]) || state["entity_id"]
+      }
+    end)
+  end
+
   defp simplify_lights(light_entities) do
     Enum.map(light_entities, fn entity ->
       registry = entity["registry"] || %{}
@@ -398,7 +469,8 @@ defmodule Hueworks.Import.Fetch.HomeAssistant do
 
       %{
         entity_id: entity["entity_id"],
-        name: registry["name"] || registry["original_name"],
+        name: registry["name"],
+        original_name: registry["original_name"],
         unique_id: registry["unique_id"],
         platform: registry["platform"],
         area_id: registry["area_id"],
@@ -434,7 +506,8 @@ defmodule Hueworks.Import.Fetch.HomeAssistant do
 
       %{
         entity_id: entity["entity_id"],
-        name: entity["name"] || entity["original_name"],
+        name: entity["name"],
+        original_name: entity["original_name"],
         unique_id: entity["unique_id"],
         platform: entity["platform"],
         area_id: entity["area_id"],

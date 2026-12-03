@@ -11,7 +11,7 @@ defmodule Hueworks.HomeAssistant.ExportSettingsTest do
   alias Hueworks.HomeAssistant.Export.Messages
   alias Hueworks.Lights.ManualControl
   alias Hueworks.Scenes
-  alias Hueworks.Schemas.{AppSetting, Area, Group, GroupLight, Light}
+  alias Hueworks.Schemas.{AppSetting, Area, Group, GroupLight, Light, LightState}
   alias Phoenix.PubSub
 
   @fields [:min_sunrise_time, :max_sunrise_time, :min_sunset_time, :max_sunset_time]
@@ -70,7 +70,7 @@ defmodule Hueworks.HomeAssistant.ExportSettingsTest do
   end
 
   defp connect do
-    send(Export, {:mqtt_connected, Export.client_id()})
+    Hueworks.ExportHarness.report_connected()
     _state = :sys.get_state(Export)
     session()
   end
@@ -80,7 +80,7 @@ defmodule Hueworks.HomeAssistant.ExportSettingsTest do
   defp command_topic_levels(field), do: String.split(Messages.setting_command_topic(field), "/")
 
   defp send_command(field, payload) do
-    send(Export, {:mqtt_message, command_topic_levels(field), payload})
+    Hueworks.ExportHarness.deliver_message(command_topic_levels(field), payload)
     _state = :sys.get_state(Export)
     :ok
   end
@@ -355,8 +355,8 @@ defmodule Hueworks.HomeAssistant.ExportSettingsTest do
       stale = Jason.encode!(%{"value" => "21:00", "session" => session()})
 
       # The handler sends both from one process, in this order.
-      send(Export, {:mqtt_connected, Export.client_id()})
-      send(Export, {:mqtt_message, command_topic_levels(:min_sunset_time), stale})
+      Hueworks.ExportHarness.report_connected()
+      Hueworks.ExportHarness.deliver_message(command_topic_levels(:min_sunset_time), stale)
 
       capture_log(fn -> _state = :sys.get_state(Export) end)
 
@@ -394,7 +394,7 @@ defmodule Hueworks.HomeAssistant.ExportSettingsTest do
       {:ok, _settings} = AppSettings.upsert_global(%{min_sunset_time: "18:00"})
       exporter = Process.whereis(Export)
 
-      send(Export, {:mqtt_message, command_topic_levels(:min_sunset_time), nil})
+      Hueworks.ExportHarness.deliver_message(command_topic_levels(:min_sunset_time), nil)
       _state = :sys.get_state(Export)
 
       assert Process.whereis(Export) == exporter
@@ -406,9 +406,9 @@ defmodule Hueworks.HomeAssistant.ExportSettingsTest do
       {:ok, scene} = Scenes.create_scene(%{name: "Evening Auto", area_id: area.id})
       {:ok, _active} = ActiveScenes.set_active(scene)
 
-      send(
-        Export,
-        {:mqtt_message, String.split(Messages.area_select_command_topic(area.id), "/"), nil}
+      Hueworks.ExportHarness.deliver_message(
+        String.split(Messages.area_select_command_topic(area.id), "/"),
+        nil
       )
 
       _state = :sys.get_state(Export)
@@ -545,6 +545,12 @@ defmodule Hueworks.HomeAssistant.ExportSettingsTest do
 
   describe "optimistic power state" do
     setup do
+      # Light and group commands are applied only while light export is on.
+      {:ok, _settings} = AppSettings.upsert_global(%{ha_export_lights_enabled: true})
+      Export.reload()
+      assert_receive {:start_child, _opts}
+      connect()
+
       area = Repo.insert!(%Area{name: "Main Floor", metadata: %{}})
 
       bridge =
@@ -557,16 +563,21 @@ defmodule Hueworks.HomeAssistant.ExportSettingsTest do
           enabled: true
         })
 
-      # A zero-width ramp fails the calculation on any date.
-      {:ok, unavailable} =
-        Scenes.create_light_state("Unavailable", :circadian, %{
-          "override_sunrise_timing" => true,
-          "override_sunset_timing" => true,
-          "sunrise_time" => "06:00:00",
-          "sunset_time" => "18:00:00",
-          "brightness_mode" => "linear",
-          "brightness_mode_time_dark" => 0,
-          "brightness_mode_time_light" => 0
+      # A zero-width ramp fails the calculation on any date. Saving one is refused, so
+      # the row is inserted directly, as a database saved before that refusal holds it.
+      unavailable =
+        Repo.insert!(%LightState{
+          name: "Unavailable",
+          type: :circadian,
+          config: %LightState.Config{
+            override_sunrise_timing: true,
+            override_sunset_timing: true,
+            sunrise_time: "06:00:00",
+            sunset_time: "18:00:00",
+            brightness_mode: :linear,
+            brightness_mode_time_dark: 0,
+            brightness_mode_time_light: 0
+          }
         })
 
       %{area: area, bridge: bridge, unavailable: unavailable}
@@ -599,12 +610,14 @@ defmodule Hueworks.HomeAssistant.ExportSettingsTest do
 
       {:ok, _active} = ActiveScenes.set_active(scene)
       DesiredState.put(:light, light.id, %{power: :off})
+      # Saving the scene republishes its Area's lights; let that land before draining.
+      _state = :sys.get_state(Export)
       drain_published()
     end
 
     defp send_light_command(light, mode, payload) do
       levels = ["hueworks", "ha_export", "lights", Integer.to_string(light.id), mode, "set"]
-      send(Export, {:mqtt_message, levels, payload})
+      Hueworks.ExportHarness.deliver_message(levels, payload)
       _state = :sys.get_state(Export)
     end
 
@@ -697,7 +710,7 @@ defmodule Hueworks.HomeAssistant.ExportSettingsTest do
 
     defp send_group_command(group, payload) do
       levels = ["hueworks", "ha_export", "groups", Integer.to_string(group.id), "switch", "set"]
-      send(Export, {:mqtt_message, levels, payload})
+      Hueworks.ExportHarness.deliver_message(levels, payload)
       _state = :sys.get_state(Export)
     end
 

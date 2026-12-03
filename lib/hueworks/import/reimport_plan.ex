@@ -1,7 +1,15 @@
 defmodule Hueworks.Import.ReimportPlan do
   @moduledoc false
 
-  alias Hueworks.Import.{Duplicates, Identifiers, Normalize, NormalizeJson, SpaceMappings}
+  alias Hueworks.Import.{
+    Duplicates,
+    EntityMatch,
+    Identifiers,
+    Normalize,
+    NormalizeJson,
+    SpaceMappings
+  }
+
   alias Hueworks.Util
 
   def build(normalized_import, normalized_db, areas) do
@@ -21,11 +29,11 @@ defmodule Hueworks.Import.ReimportPlan do
       |> Kernel.||([])
       |> Duplicates.reject_hueworks_exported()
 
-    db_lights = Normalize.fetch(normalized_db, :lights) || []
-    db_groups = Normalize.fetch(normalized_db, :groups) || []
+    db_lights = db_records(normalized_db, :lights, :light)
+    db_groups = db_records(normalized_db, :groups, :group)
 
-    existing_light_ids = external_id_set(db_lights, :light)
-    existing_group_ids = external_id_set(db_groups, :group)
+    light_matches = match_map(import_lights, db_lights, :light)
+    group_matches = match_map(import_groups, db_groups, :group)
     duplicate_light_targets = Duplicates.light_targets(import_lights)
 
     light_canonical_targets =
@@ -38,33 +46,16 @@ defmodule Hueworks.Import.ReimportPlan do
 
     duplicate_group_targets = duplicate_group_targets(import_groups, light_canonical_targets)
 
-    ambiguous_light_ids = ambiguous_source_ids(import_lights, db_lights, :light)
-    ambiguous_group_ids = ambiguous_source_ids(import_groups, db_groups, :group)
-
-    missing_lights = missing_entries(db_lights, external_id_set(import_lights, :light), :light)
-    missing_groups = missing_entries(db_groups, external_id_set(import_groups, :group), :group)
+    claimed_lights = claimed_row_ids(db_lights, import_lights, :light)
+    claimed_groups = claimed_row_ids(db_groups, import_groups, :group)
+    missing_lights = missing_entries(db_lights, import_lights, :light, claimed_lights)
+    missing_groups = missing_entries(db_groups, import_groups, :group, claimed_groups)
     area_plan = build_area_plan(import_areas, areas)
 
     statuses = %{
       areas: %{},
-      lights:
-        status_map(
-          import_lights,
-          missing_lights,
-          existing_light_ids,
-          duplicate_light_targets,
-          ambiguous_light_ids,
-          :light
-        ),
-      groups:
-        status_map(
-          import_groups,
-          missing_groups,
-          existing_group_ids,
-          duplicate_group_targets,
-          ambiguous_group_ids,
-          :group
-        )
+      lights: status_map(import_lights, missing_lights, light_matches, duplicate_light_targets),
+      groups: status_map(import_groups, missing_groups, group_matches, duplicate_group_targets)
     }
 
     plan =
@@ -74,30 +65,32 @@ defmodule Hueworks.Import.ReimportPlan do
         lights:
           build_selection(
             import_lights,
-            existing_light_ids,
+            light_matches,
             duplicate_light_targets,
-            ambiguous_light_ids,
             :light,
-            area_plan
+            area_plan,
+            {db_lights, claimed_lights}
           )
-          |> add_missing_selection(missing_lights, :light),
+          |> add_missing_selection(missing_lights),
         groups:
           build_selection(
             import_groups,
-            existing_group_ids,
+            group_matches,
             duplicate_group_targets,
-            ambiguous_group_ids,
             :group,
-            area_plan
+            area_plan,
+            {db_groups, claimed_groups}
           )
-          |> add_missing_selection(missing_groups, :group)
+          |> add_missing_selection(missing_groups)
       }
       |> SpaceMappings.apply_plan_defaults(normalized_import)
+      |> retarget_new_entities(:lights, import_lights, statuses.lights)
+      |> retarget_new_entities(:groups, import_groups, statuses.groups)
 
     merged_normalized =
       normalized_import
-      |> Map.put("lights", import_lights ++ missing_lights)
-      |> Map.put("groups", import_groups ++ missing_groups)
+      |> Map.put("lights", import_lights ++ Enum.map(missing_lights, & &1.entry))
+      |> Map.put("groups", import_groups ++ Enum.map(missing_groups, & &1.entry))
 
     %{plan: plan, normalized: NormalizeJson.to_map(merged_normalized), statuses: statuses}
   end
@@ -138,11 +131,11 @@ defmodule Hueworks.Import.ReimportPlan do
 
   defp build_selection(
          import_entries,
-         import_ids,
+         matches,
          duplicate_targets,
-         ambiguous_ids,
          type,
-         area_plan
+         area_plan,
+         rows
        ) do
     import_entries
     |> Enum.reduce(%{}, fn entry, acc ->
@@ -152,10 +145,10 @@ defmodule Hueworks.Import.ReimportPlan do
       if is_binary(source_id) and is_binary(external_id) do
         value =
           cond do
-            MapSet.member?(ambiguous_ids, source_id) ->
-              %{"selected" => false, "resolution" => "keep_separate"}
+            Map.get(matches, source_id) == :ambiguous ->
+              ambiguous_selection(rows, source_id)
 
-            MapSet.member?(import_ids, external_id) ->
+            Map.get(matches, source_id) == :matched ->
               true
 
             Map.has_key?(duplicate_targets, source_id) ->
@@ -172,35 +165,82 @@ defmodule Hueworks.Import.ReimportPlan do
     end)
   end
 
+  # The key a destructive resolution checks against the stored row: its `external_id`, or its
+  # source ID for a row imported before `external_id` existed.
+  defp expected_key(record), do: record.external_id || record.source_id
+
+  # An ambiguous entity is kept separate by default. When a stored row holds its source ID
+  # and no other incoming entity matches that row, the entry carries the row's key, so the
+  # review can offer to delete the old row ("Delete old light") through the same checked
+  # delete as a removed row; the incoming entity is then new on the next reimport.
+  defp ambiguous_selection({records, claimed_ids}, source_id) do
+    selection = %{"selected" => false, "resolution" => "keep_separate"}
+
+    case Enum.find(records, &(&1.source_id == source_id)) do
+      %{id: id} = record ->
+        if MapSet.member?(claimed_ids, id),
+          do: selection,
+          else: Map.put(selection, "expected_external_id", expected_key(record))
+
+      nil ->
+        selection
+    end
+  end
+
   defp new_entity_selection(entry, area_plan) do
+    %{
+      "selected" => false,
+      "resolution" => "do_not_import",
+      "target_area_id" => new_entity_target(entry, area_plan)
+    }
+  end
+
+  defp new_entity_target(entry, area_plan) do
     area_source_id =
       entry
       |> Normalize.fetch(:area_source_id)
       |> Normalize.normalize_source_id()
 
-    target_area_id =
-      area_plan
-      |> Map.get(area_source_id, %{})
-      |> Normalize.fetch(:target_area_id)
-      |> Normalize.normalize_source_id()
-      |> Kernel.||("unassigned")
-
-    %{
-      "selected" => false,
-      "resolution" => "do_not_import",
-      "target_area_id" => target_area_id
-    }
+    area_plan
+    |> Map.get(area_source_id, %{})
+    |> Normalize.fetch(:target_area_id)
+    |> Normalize.normalize_source_id()
+    |> Kernel.||("unassigned")
   end
 
-  defp add_missing_selection(selection, missing_entries, type) do
-    Enum.reduce(missing_entries, selection, fn entry, acc ->
-      source_id = Normalize.normalize_source_id(Normalize.fetch(entry, :source_id))
+  # A new entity's prefilled Area follows its source space's row as the stored decisions
+  # leave it: a mapped space prefills its Area, and a space the operator ignored (its row
+  # turned to skip) prefills "unassigned", whatever Area shares its name.
+  defp retarget_new_entities(plan, key, import_entries, statuses) do
+    area_plan = Normalize.fetch(plan, :areas) || %{}
+    selection = Normalize.fetch(plan, key) || %{}
 
-      if is_binary(source_id) do
-        Map.put_new(acc, source_id, %{
+    import_entries
+    |> Enum.reduce(selection, fn entry, acc ->
+      source_id = Normalize.entity_source_id(entry)
+
+      case {Map.get(statuses, source_id), Map.get(acc, source_id)} do
+        {:new, %{} = entity_selection} ->
+          Map.put(
+            acc,
+            source_id,
+            Map.put(entity_selection, "target_area_id", new_entity_target(entry, area_plan))
+          )
+
+        _other ->
+          acc
+      end
+    end)
+    |> then(&Map.put(plan, key, &1))
+  end
+
+  defp add_missing_selection(selection, missing_records) do
+    Enum.reduce(missing_records, selection, fn record, acc ->
+      if is_binary(record.source_id) do
+        Map.put_new(acc, record.source_id, %{
           "selected" => false,
           "resolution" => "keep",
-          "expected_external_id" => external_id(entry, type)
+          "expected_external_id" => expected_key(record)
         })
       else
         acc
@@ -208,38 +248,85 @@ defmodule Hueworks.Import.ReimportPlan do
     end)
   end
 
-  defp status_map(
-         import_entries,
-         missing_entries,
-         import_ids,
-         duplicate_targets,
-         ambiguous_ids,
-         type
-       ) do
+  defp status_map(import_entries, missing_entries, matches, duplicate_targets) do
     import_entries
     |> Enum.reduce(%{}, fn entry, acc ->
       source_id = Normalize.normalize_source_id(Normalize.fetch(entry, :source_id))
-      external_id = external_id(entry, type)
-
-      status = import_status(source_id, external_id, import_ids, duplicate_targets, ambiguous_ids)
+      status = import_status(source_id, Map.get(matches, source_id), duplicate_targets)
 
       if is_binary(source_id), do: Map.put(acc, source_id, status), else: acc
     end)
     |> then(fn acc ->
-      Enum.reduce(missing_entries, acc, fn entry, inner ->
-        source_id = Normalize.normalize_source_id(Normalize.fetch(entry, :source_id))
-        if is_binary(source_id), do: Map.put_new(inner, source_id, :missing), else: inner
+      Enum.reduce(missing_entries, acc, fn record, inner ->
+        if is_binary(record.source_id),
+          do: Map.put_new(inner, record.source_id, :missing),
+          else: inner
       end)
     end)
   end
 
-  defp import_status(source_id, external_id, import_ids, duplicate_targets, ambiguous_ids) do
+  defp import_status(source_id, match, duplicate_targets) do
     cond do
-      is_binary(source_id) and MapSet.member?(ambiguous_ids, source_id) -> :ambiguous_identity
-      is_binary(external_id) and MapSet.member?(import_ids, external_id) -> :existing
+      is_binary(source_id) and match == :ambiguous -> :ambiguous_identity
+      match == :matched -> :existing
       is_binary(source_id) and Map.has_key?(duplicate_targets, source_id) -> :duplicate
       true -> :new
     end
+  end
+
+  # The bridge's stored rows as plan, review, and apply all match them: by the rows' own
+  # `id`, `source_id`, `external_id`, and `metadata` columns, which `NormalizeFromDb` puts
+  # under `rows` (rows with no stored `normalized_json` included). A plan built from cached
+  # entries alone, with no `rows`, derives the records from those entries.
+  defp db_records(normalized_db, key, type) do
+    case normalized_db |> Normalize.fetch(:rows) |> Normalize.fetch(key) do
+      rows when is_list(rows) ->
+        Enum.map(rows, fn row ->
+          %{
+            id: Normalize.fetch(row, :id),
+            source_id: Normalize.normalize_source_id(Normalize.fetch(row, :source_id)),
+            external_id: Normalize.fetch(row, :external_id),
+            metadata: Normalize.fetch(row, :metadata) || %{},
+            entry: Normalize.fetch(row, :entry)
+          }
+        end)
+
+      _no_rows ->
+        normalized_db
+        |> Normalize.fetch(key)
+        |> Kernel.||([])
+        |> Enum.with_index()
+        |> Enum.map(fn {entry, index} ->
+          %{
+            id: {:entry, index},
+            source_id: Normalize.normalize_source_id(Normalize.fetch(entry, :source_id)),
+            external_id: external_id(entry, type),
+            metadata: Normalize.fetch(entry, :metadata) || %{},
+            entry: entry
+          }
+        end)
+    end
+  end
+
+  # How each incoming entity matches the bridge's stored rows, by `EntityMatch` (the rule
+  # review and apply use too): `:matched`, `:ambiguous`, or `nil`, keyed by source ID.
+  defp match_map(import_entries, records, type) do
+    Enum.reduce(import_entries, %{}, fn entry, acc ->
+      case Normalize.entity_source_id(entry) do
+        nil ->
+          acc
+
+        source_id ->
+          match =
+            case EntityMatch.match_existing(records, entry, type) do
+              :ambiguous -> :ambiguous
+              %{} -> :matched
+              nil -> nil
+            end
+
+          Map.put(acc, source_id, match)
+      end
+    end)
   end
 
   defp duplicate_group_targets(import_groups, duplicate_light_targets) do
@@ -256,11 +343,30 @@ defmodule Hueworks.Import.ReimportPlan do
     end)
   end
 
-  defp missing_entries(db_entries, import_ids, type) do
-    Enum.filter(db_entries, fn entry ->
-      external_id = external_id(entry, type)
-      is_binary(external_id) and not MapSet.member?(import_ids, external_id)
+  # A stored row is missing when no incoming entity matches it, holds its stable key, or
+  # holds its source ID. A row whose source ID an incoming entity holds is that entity's
+  # match, or the ambiguous candidate the review shows under it.
+  defp missing_entries(records, import_entries, type, matched_ids) do
+    import_ids = external_id_set(import_entries, type)
+    import_source_ids = import_entries |> Enum.map(&Normalize.entity_source_id/1) |> MapSet.new()
+
+    Enum.reject(records, fn record ->
+      MapSet.member?(matched_ids, record.id) or
+        MapSet.member?(import_ids, record.external_id) or
+        MapSet.member?(import_source_ids, record.source_id)
     end)
+  end
+
+  # The stored rows some incoming entity matches (`EntityMatch.match_existing/3`).
+  defp claimed_row_ids(records, import_entries, type) do
+    import_entries
+    |> Enum.flat_map(fn entry ->
+      case EntityMatch.match_existing(records, entry, type) do
+        %{id: id} -> [id]
+        _other -> []
+      end
+    end)
+    |> MapSet.new()
   end
 
   defp external_id_set(entries, type) do
@@ -275,57 +381,6 @@ defmodule Hueworks.Import.ReimportPlan do
 
   defp external_id(entry, :light), do: Identifiers.light_external_id(entry)
   defp external_id(entry, :group), do: Identifiers.group_external_id(entry)
-
-  defp ambiguous_source_ids(import_entries, db_entries, type) do
-    import_entries
-    |> Enum.reduce(MapSet.new(), fn entry, acc ->
-      source_id = Normalize.normalize_source_id(Normalize.fetch(entry, :source_id))
-      external_id = external_id(entry, type)
-
-      by_source_id =
-        Enum.find(db_entries, fn db_entry ->
-          Normalize.normalize_source_id(Normalize.fetch(db_entry, :source_id)) == source_id
-        end)
-
-      external_matches =
-        Enum.filter(db_entries, fn db_entry ->
-          is_binary(external_id) and external_id(db_entry, type) == external_id
-        end)
-
-      ambiguous? =
-        cond do
-          not is_binary(source_id) ->
-            false
-
-          by_source_id && Enum.any?(external_matches, &db_identity_differs?(&1, by_source_id)) ->
-            true
-
-          length(external_matches) > 1 ->
-            true
-
-          match = List.first(external_matches) ->
-            by_source_id && db_identity_differs?(match, by_source_id)
-
-          true ->
-            false
-        end
-
-      if ambiguous?, do: MapSet.put(acc, source_id), else: acc
-    end)
-  end
-
-  defp db_identity_differs?(left, right) do
-    Normalize.normalize_source_id(Normalize.fetch(left, :source_id)) !=
-      Normalize.normalize_source_id(Normalize.fetch(right, :source_id)) or
-      external_identity(left) != external_identity(right)
-  end
-
-  defp external_identity(entry) do
-    {
-      Normalize.fetch(entry, :source),
-      Normalize.normalize_source_id(Normalize.fetch(entry, :source_id))
-    }
-  end
 
   defp bridge_id(normalized_db) do
     normalized_db

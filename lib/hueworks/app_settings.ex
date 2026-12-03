@@ -41,7 +41,7 @@ defmodule Hueworks.AppSettings do
       {:ok, updates} ->
         patch_global(fn current ->
           current
-          |> AppSetting.global_changeset(updates)
+          |> settings_changeset(updates)
           |> HaExportConfig.finalize_enabled(attrs)
         end)
 
@@ -120,6 +120,16 @@ defmodule Hueworks.AppSettings do
 
   def update_onboarding_state(attrs) when is_map(attrs) do
     patch_global(&AppSetting.changeset(&1, attrs))
+  end
+
+  # A location matters only to circadian calculation, so it is required only by a save that
+  # touches it (and then all three fields are). Integration settings save without one.
+  defp settings_changeset(current, updates) do
+    if Enum.any?(@location_fields, &Map.has_key?(updates, &1)) do
+      AppSetting.global_changeset(current, updates)
+    else
+      AppSetting.changeset(current, updates)
+    end
   end
 
   defp patch_global(build_changeset) do

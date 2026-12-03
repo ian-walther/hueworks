@@ -38,8 +38,12 @@ defmodule Hueworks.Api do
       },
       counts: %{
         areas: Repo.aggregate(Area, :count),
-        lights: Repo.aggregate(Light, :count),
-        groups: Repo.aggregate(Group, :count),
+        lights:
+          from(l in Light, where: l.enabled == true and is_nil(l.canonical_light_id))
+          |> Repo.aggregate(:count),
+        groups:
+          from(g in Group, where: g.enabled == true and is_nil(g.canonical_group_id))
+          |> Repo.aggregate(:count),
         active_scenes: Repo.aggregate(ActiveScene, :count)
       }
     }
@@ -185,8 +189,8 @@ defmodule Hueworks.Api do
       display_name: area.display_name || area.name,
       active_scene: active_scene_for_area(area.id, area.scenes),
       entity_counts: %{
-        lights: length(area.lights),
-        groups: length(area.groups),
+        lights: Enum.count(area.lights, &usable?(&1, "light")),
+        groups: Enum.count(area.groups, &usable?(&1, "group")),
         scenes: length(area.scenes),
         presence_inputs: length(area.presence_inputs)
       }
@@ -367,6 +371,10 @@ defmodule Hueworks.Api do
 
   defp canonical_id(entity, "light"), do: entity.canonical_light_id
   defp canonical_id(entity, "group"), do: entity.canonical_group_id
+
+  # What the counts cover: rows a user can use, so neither a disabled row nor a linked
+  # duplicate. Search still lists both, on purpose.
+  defp usable?(entity, kind), do: entity.enabled == true and is_nil(canonical_id(entity, kind))
 
   defp controllable_search_result?(entity, kind, canonical_id, candidate) do
     entity.enabled == true and is_integer(entity.area_id) and is_nil(canonical_id) and

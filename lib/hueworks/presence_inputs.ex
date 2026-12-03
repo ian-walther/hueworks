@@ -12,10 +12,11 @@ defmodule Hueworks.PresenceInputs do
   require Logger
 
   alias Hueworks.DomainEvents
+  alias Hueworks.ForeignKeys
   alias Hueworks.Repo
   alias Hueworks.Scenes
   alias Hueworks.HomeAssistant.Export, as: HomeAssistantExport
-  alias Hueworks.Schemas.PresenceInput
+  alias Hueworks.Schemas.{Area, PresenceInput, Scene, SceneComponent, SceneComponentLight}
 
   def list_for_area(area_id) when is_integer(area_id) do
     Repo.all(
@@ -35,7 +36,7 @@ defmodule Hueworks.PresenceInputs do
 
     %PresenceInput{}
     |> PresenceInput.changeset(attrs)
-    |> Repo.insert()
+    |> ForeignKeys.write([{:area_id, Area}], &Repo.insert/1)
     |> case do
       {:ok, input} ->
         DomainEvents.presence_input_changed(input)
@@ -60,10 +61,27 @@ defmodule Hueworks.PresenceInputs do
     end
   end
 
+  @doc """
+  Deletes an input no scene light follows. While any scene has a light following it,
+  nothing is deleted and the answer is `{:error, {:followed_by_scenes, names}}`.
+  """
   def delete_input(%PresenceInput{} = input) do
     input_id = input.id
 
-    case Repo.delete(input) do
+    fn ->
+      case following_scene_names(input_id) do
+        [] ->
+          case Repo.delete(input) do
+            {:ok, deleted} -> deleted
+            {:error, reason} -> Repo.rollback(reason)
+          end
+
+        names ->
+          Repo.rollback({:followed_by_scenes, names})
+      end
+    end
+    |> Repo.transaction(mode: :immediate)
+    |> case do
       {:ok, deleted} ->
         DomainEvents.presence_input_deleted(input_id)
         {:ok, deleted}
@@ -71,6 +89,22 @@ defmodule Hueworks.PresenceInputs do
       other ->
         other
     end
+  end
+
+  defp following_scene_names(input_id) do
+    from(scl in SceneComponentLight,
+      join: sc in SceneComponent,
+      on: sc.id == scl.scene_component_id,
+      join: s in Scene,
+      on: s.id == sc.scene_id,
+      where: scl.presence_input_id == ^input_id,
+      distinct: true,
+      select: s
+    )
+    |> Repo.all()
+    |> Enum.map(&Hueworks.Util.display_name/1)
+    |> Enum.uniq()
+    |> Enum.sort()
   end
 
   def set_occupied(input_id, occupied, opts \\ [])

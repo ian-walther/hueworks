@@ -13,6 +13,18 @@ defmodule Hueworks.HomeAssistant.Export.Entities do
 
   defdelegate control_target(kind, id), to: ControlTargets
 
+  @doc """
+  Whether a light or group row is published to Home Assistant: not a linked duplicate,
+  enabled, and given an export mode. The `list_exportable_*` queries select the same rows.
+  """
+  def exportable?(%Light{canonical_light_id: nil, enabled: true, ha_export_mode: mode}),
+    do: mode in [:switch, :light]
+
+  def exportable?(%Group{canonical_group_id: nil, enabled: true, ha_export_mode: mode}),
+    do: mode in [:switch, :light]
+
+  def exportable?(_entity), do: false
+
   def list_exportable_scenes do
     Repo.all(
       from(s in Scene,
@@ -146,6 +158,20 @@ defmodule Hueworks.HomeAssistant.Export.Entities do
       )
     )
     |> Repo.preload([:area, :lights])
+  end
+
+  @doc """
+  The IDs of every row that has a command topic, exported or not, by command kind. The
+  command subscriptions are wildcards, so a retained command can sit on any of them.
+  """
+  def command_target_ids do
+    %{
+      scenes: Repo.all(from(s in Scene, select: s.id)),
+      areas: Repo.all(from(r in Area, select: r.id)),
+      presence_inputs: Repo.all(from(pi in PresenceInput, select: pi.id)),
+      lights: Repo.all(from(l in Light, select: l.id)),
+      groups: Repo.all(from(g in Group, select: g.id))
+    }
   end
 
   def list_controllable_light_ids do

@@ -4,6 +4,7 @@ defmodule HueworksWeb.LightsLive.Loader do
   alias Hueworks.ActiveScenes
   alias Hueworks.Groups
   alias Hueworks.Lights
+  alias Hueworks.Lights.ManualControl
   alias Hueworks.Areas
   alias HueworksWeb.FilterPrefs
   alias HueworksWeb.LightsLive.DisplayState
@@ -53,6 +54,14 @@ defmodule HueworksWeb.LightsLive.Loader do
     })
   end
 
+  @doc "The lights and groups whose level controls the active scenes lock."
+  def manual_lock(groups, lights) do
+    ManualControl.scene_owned_ids(
+      Enum.map(lights, & &1.id),
+      groups |> Enum.map(& &1.id) |> Groups.light_ids_by_group()
+    )
+  end
+
   defp snapshot do
     groups = Groups.list_controllable_groups(true)
     lights = Lights.list_controllable_lights(true, true)
@@ -62,6 +71,7 @@ defmodule HueworksWeb.LightsLive.Loader do
       groups: groups,
       lights: lights,
       active_scene_by_area: active_scene_by_area(),
+      manual_lock: manual_lock(groups, lights),
       group_state: DisplayState.build_group_state(groups),
       light_state: DisplayState.build_light_state(lights)
     }

@@ -126,7 +126,7 @@ defmodule HueworksWeb.PicoConfigLive do
         |> reply_with_save_notice()
 
       device ->
-        case maybe_set_pico_area(device, area_id) do
+        case Picos.set_device_area(device, area_id) do
           {:ok, updated} ->
             devices = Picos.list_devices_for_bridge(socket.assigns.bridge.id)
 
@@ -135,6 +135,9 @@ defmodule HueworksWeb.PicoConfigLive do
             |> reload_from_devices(devices, updated.id)
             |> reply_with_save_notice()
 
+          {:error, :device_not_found} ->
+            pico_not_found(socket)
+
           {:error, reason} ->
             message =
               case reason do
@@ -142,7 +145,7 @@ defmodule HueworksWeb.PicoConfigLive do
                   "Clear this Pico's control groups and button bindings before changing areas."
 
                 _ ->
-                  inspect(reason)
+                  Util.format_reason(reason)
               end
 
             socket
@@ -168,6 +171,9 @@ defmodule HueworksWeb.PicoConfigLive do
             |> assign(save_status: "Pico config cleared.", save_error: nil)
             |> reload_from_devices(devices, updated.id)
             |> reply_with_save_notice()
+
+          {:error, :device_not_found} ->
+            pico_not_found(socket)
 
           {:error, reason} ->
             socket
@@ -197,6 +203,9 @@ defmodule HueworksWeb.PicoConfigLive do
             )
             |> reload_from_devices(devices, updated.id)
             |> reply_with_save_notice()
+
+          {:error, :device_not_found} ->
+            pico_not_found(socket)
 
           {:error, reason} ->
             socket
@@ -246,6 +255,9 @@ defmodule HueworksWeb.PicoConfigLive do
         )
         |> reply_with_save_notice()
 
+      {:error, :device_not_found} ->
+        pico_not_found(socket)
+
       {:error, reason} ->
         socket
         |> assign(save_status: nil, save_error: inspect(reason))
@@ -286,6 +298,9 @@ defmodule HueworksWeb.PicoConfigLive do
             socket
             |> assign(save_status: nil, save_error: "Set the Pico area first.")
             |> reply_with_save_notice()
+
+          {:error, :device_not_found} ->
+            pico_not_found(socket)
 
           {:error, reason} ->
             socket
@@ -388,15 +403,24 @@ defmodule HueworksWeb.PicoConfigLive do
         |> reply_with_save_notice()
 
       device ->
-        {:ok, updated} = Picos.delete_control_group(device, group_id)
+        case Picos.delete_control_group(device, group_id) do
+          {:ok, updated} ->
+            socket
+            |> assign(save_status: "Control group deleted.", save_error: nil)
+            |> reload_from_devices(
+              Picos.list_devices_for_bridge(socket.assigns.bridge.id),
+              updated.id
+            )
+            |> reply_with_save_notice()
 
-        socket
-        |> assign(save_status: "Control group deleted.", save_error: nil)
-        |> reload_from_devices(
-          Picos.list_devices_for_bridge(socket.assigns.bridge.id),
-          updated.id
-        )
-        |> reply_with_save_notice()
+          {:error, :device_not_found} ->
+            pico_not_found(socket)
+
+          {:error, reason} ->
+            socket
+            |> assign(save_status: nil, save_error: Util.format_reason(reason))
+            |> reply_with_save_notice()
+        end
     end
   end
 
@@ -472,6 +496,9 @@ defmodule HueworksWeb.PicoConfigLive do
         )
         |> reply_with_save_notice()
 
+      {:error, :device_not_found} ->
+        pico_not_found(socket)
+
       {:error, reason} ->
         socket
         |> assign(
@@ -511,12 +538,24 @@ defmodule HueworksWeb.PicoConfigLive do
             )
             |> reply_with_save_notice()
 
+          {:error, :device_not_found} ->
+            pico_not_found(socket)
+
           {:error, reason} ->
             socket
             |> assign(save_status: nil, save_error: inspect(reason))
             |> reply_with_save_notice()
         end
     end
+  end
+
+  # A settings page belongs to one Pico: a press on any other Pico leaves it as it is,
+  # notices included. The list page reacts to every Pico of the bridge.
+  def handle_info({:pico_button_press, pico_device_id, _button_source_id}, socket)
+      when socket.assigns.live_action != :index and
+             (is_nil(socket.assigns.selected_pico) or
+                socket.assigns.selected_pico.id != pico_device_id) do
+    {:noreply, socket}
   end
 
   def handle_info({:pico_button_press, pico_device_id, button_source_id}, socket) do
@@ -552,6 +591,9 @@ defmodule HueworksWeb.PicoConfigLive do
               )
               |> reply_with_save_notice()
 
+            {:error, :device_not_found} ->
+              pico_not_found(socket)
+
             {:error, reason} ->
               socket
               |> assign(
@@ -561,12 +603,6 @@ defmodule HueworksWeb.PicoConfigLive do
               )
               |> reply_with_save_notice()
           end
-
-        socket.assigns.live_action == :show ->
-          socket
-          |> push_patch(to: pico_show_path(socket.assigns.bridge.id, pico_device_id))
-          |> assign(save_status: "Detected Pico button press.", save_error: nil)
-          |> reply_with_save_notice()
 
         true ->
           socket
@@ -610,6 +646,12 @@ defmodule HueworksWeb.PicoConfigLive do
     Loader.reload_from_devices(socket, devices, selected_id)
   end
 
+  defp pico_not_found(socket) do
+    socket
+    |> Loader.device_not_found()
+    |> reply_with_save_notice()
+  end
+
   defp apply_sync_result(socket, {:ok, devices}) do
     selected_id = socket.assigns.sync_selected_pico_id
 
@@ -647,18 +689,6 @@ defmodule HueworksWeb.PicoConfigLive do
     case socket.assigns.live_action do
       :show -> socket.assigns.selected_pico && socket.assigns.selected_pico.id
       _ -> nil
-    end
-  end
-
-  defp maybe_set_pico_area(device, area_id) do
-    requested_area_id = Util.parse_optional_integer(area_id)
-
-    cond do
-      Picos.configured?(device) and requested_area_id != device.area_id ->
-        {:error, :config_present}
-
-      true ->
-        Picos.set_device_area(device, area_id)
     end
   end
 

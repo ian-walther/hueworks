@@ -3,10 +3,22 @@ defmodule HueworksWeb.LightsLive.PresentationTest do
 
   alias HueworksWeb.LightsLive.Presentation
 
-  test "manual_adjustment_locked? reflects whether an Area has an active scene" do
-    assert Presentation.manual_adjustment_locked?(%{1 => 10}, 1)
-    refute Presentation.manual_adjustment_locked?(%{1 => 10}, 2)
-    refute Presentation.manual_adjustment_locked?(nil, 1)
+  test "manual_adjustment_locked? reflects whether the active scenes own the entity's levels" do
+    lock = %{lights: MapSet.new([1]), groups: MapSet.new([7])}
+
+    assert Presentation.manual_adjustment_locked?(lock, :light, 1)
+    refute Presentation.manual_adjustment_locked?(lock, :light, 2)
+    assert Presentation.manual_adjustment_locked?(lock, :group, 7)
+    refute Presentation.manual_adjustment_locked?(lock, :group, 1)
+    refute Presentation.manual_adjustment_locked?(nil, :light, 1)
+  end
+
+  test "area_name names the card's Area or says it has none" do
+    areas = [%{id: 1, name: "Kitchen", display_name: nil}]
+
+    assert Presentation.area_name(areas, 1) == "Kitchen"
+    assert Presentation.area_name(areas, 2) == "No Area Assigned"
+    assert Presentation.area_name(areas, nil) == "No Area Assigned"
   end
 
   test "color preview falls back sanely when xy state is missing" do

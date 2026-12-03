@@ -194,7 +194,17 @@ defmodule HueworksWeb.BridgeSetupLiveTest do
           metadata: %{}
         }
       ],
-      lights: [],
+      lights: [
+        %{
+          source: :hue,
+          source_id: "1",
+          name: "Lamp",
+          area_source_id: 12,
+          capabilities: %{},
+          identifiers: %{},
+          metadata: %{}
+        }
+      ],
       groups: [],
       memberships: %{}
     }
@@ -389,6 +399,40 @@ defmodule HueworksWeb.BridgeSetupLiveTest do
              bridge_id: hue_bridge.id,
              source_id: "group-1"
            ).area_id == destination.id
+  end
+
+  test "the import review lists the devices it leaves out and why", %{conn: conn} do
+    bridge =
+      %Bridge{}
+      |> Bridge.changeset(%{
+        type: :z2m,
+        name: "Zigbee2MQTT",
+        host: "10.0.0.253",
+        credentials: %{"base_topic" => "zigbee2mqtt", "broker_port" => 1883},
+        enabled: true
+      })
+      |> Repo.insert!()
+
+    Application.put_env(:hueworks, :import_pipeline_payload, %{
+      external_spaces: [],
+      areas: [],
+      lights: [],
+      groups: [],
+      memberships: %{},
+      skipped: [
+        %{
+          source_id: "dual_dimmer",
+          name: "Dual Dimmer",
+          reason: "This device has more than one light channel."
+        }
+      ]
+    })
+
+    {:ok, view, _html} = live(conn, "/config/bridges/#{bridge.id}/import")
+
+    assert has_element?(view, "#not-imported", "Not imported")
+    assert has_element?(view, "#not-imported-dual_dimmer", "Dual Dimmer")
+    assert has_element?(view, "#not-imported-dual_dimmer", "more than one light channel")
   end
 
   test "confident Z2M placement assigns matching lights and groups", %{conn: conn} do
@@ -648,7 +692,17 @@ defmodule HueworksWeb.BridgeSetupLiveTest do
           metadata: %{}
         }
       ],
-      lights: [],
+      lights: [
+        %{
+          source: :hue,
+          source_id: "1",
+          name: "Lamp",
+          area_source_id: "area-1",
+          capabilities: %{},
+          identifiers: %{},
+          metadata: %{}
+        }
+      ],
       groups: [],
       memberships: %{}
     }
@@ -699,7 +753,17 @@ defmodule HueworksWeb.BridgeSetupLiveTest do
           metadata: %{}
         }
       ],
-      lights: [],
+      lights: [
+        %{
+          source: :hue,
+          source_id: "1",
+          name: "Lamp",
+          area_source_id: "area-1",
+          capabilities: %{},
+          identifiers: %{},
+          metadata: %{}
+        }
+      ],
       groups: [],
       memberships: %{}
     }
@@ -747,7 +811,17 @@ defmodule HueworksWeb.BridgeSetupLiveTest do
           metadata: %{}
         }
       ],
-      lights: [],
+      lights: [
+        %{
+          source: :hue,
+          source_id: "1",
+          name: "Lamp",
+          area_source_id: "area-1",
+          capabilities: %{},
+          identifiers: %{},
+          metadata: %{}
+        }
+      ],
       groups: [],
       memberships: %{}
     }
@@ -1050,7 +1124,17 @@ defmodule HueworksWeb.BridgeSetupLiveTest do
 
     Application.put_env(:hueworks, :import_pipeline_payload, %{
       areas: [],
-      lights: [],
+      lights: [
+        %{
+          source: :hue,
+          source_id: "1",
+          name: "Lamp",
+          area_source_id: nil,
+          capabilities: %{},
+          identifiers: %{},
+          metadata: %{}
+        }
+      ],
       groups: [],
       memberships: %{}
     })
@@ -1062,6 +1146,13 @@ defmodule HueworksWeb.BridgeSetupLiveTest do
     refute has_element?(initial_view, "#removed-from-bridge")
 
     Repo.update!(Bridge.changeset(initial_bridge, %{import_complete: true}))
+
+    Application.put_env(:hueworks, :import_pipeline_payload, %{
+      areas: [],
+      lights: [],
+      groups: [],
+      memberships: %{}
+    })
 
     {:ok, reimport_view, _html} = live(conn, "/config/bridges/#{initial_bridge.id}/reimport")
     render(reimport_view)

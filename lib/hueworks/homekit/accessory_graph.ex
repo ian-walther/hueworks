@@ -2,7 +2,16 @@ defmodule Hueworks.HomeKit.AccessoryGraph do
   @moduledoc false
 
   alias Hueworks.AppSettings
-  alias Hueworks.HomeKit.{AccessoryIds, Config, Entities, LightBulbService, ValueStore}
+
+  alias Hueworks.HomeKit.{
+    AccessoryIds,
+    Config,
+    Entities,
+    LightBulbService,
+    PairingState,
+    ValueStore
+  }
+
   alias Hueworks.Util
 
   def build do
@@ -19,7 +28,7 @@ defmodule Hueworks.HomeKit.AccessoryGraph do
         Enum.map(groups, &serial_number(:group, &1.id)) ++
         Enum.map(scenes, &serial_number(:scene, &1.id))
 
-    ids = AccessoryIds.assign(serial_numbers, reserve_bridge?: not paired?(config))
+    ids = AccessoryIds.assign(serial_numbers, reserve_bridge?: reserve_bridge?(config))
     iids = AccessoryIds.instance_ids(lightbulb_types(lights, groups))
     live = live_accessories(lights, groups, scenes, ids, iids)
     accessories = with_primary(live, config, ids)
@@ -30,6 +39,38 @@ defmodule Hueworks.HomeKit.AccessoryGraph do
     else
       {:ok, accessory_server(config, accessories), topology}
     end
+  end
+
+  @doc """
+  How many accessories `build/0` would publish, the bridge accessory included, read
+  without handing out an accessory ID. Pages call this; only the bridge process builds, so
+  it stays the one writer of permanent IDs. Nothing exported is zero, as `build/0` then
+  answers `{:disabled, _}`.
+  """
+  def count do
+    scenes_enabled? = AppSettings.get_global().homekit_scenes_enabled == true
+    scenes = if scenes_enabled?, do: Entities.list_scenes(), else: []
+
+    serial_numbers =
+      Enum.map(Entities.list_exposed_lights(), &serial_number(:light, &1.id)) ++
+        Enum.map(Entities.list_exposed_groups(), &serial_number(:group, &1.id)) ++
+        Enum.map(scenes, &serial_number(:scene, &1.id))
+
+    case serial_numbers do
+      [] -> 0
+      _ -> length(serial_numbers) + bridge_accessory_count(serial_numbers)
+    end
+  end
+
+  # The rule `with_primary/3` follows, on the IDs stored so far: the bridge accessory is
+  # published unless no ID is reserved for it and an exported entity holds ID 1.
+  defp bridge_accessory_count(serial_numbers) do
+    ids = AccessoryIds.stored()
+
+    if Map.has_key?(ids, AccessoryIds.bridge_serial_number()) or
+         not Enum.any?(serial_numbers, &(Map.get(ids, &1) == 1)),
+       do: 1,
+       else: 0
   end
 
   @doc "Whether an accessory is the bridge itself rather than an exported entity."
@@ -86,10 +127,12 @@ defmodule Hueworks.HomeKit.AccessoryGraph do
     }
   end
 
-  defp paired?(config) do
-    Application.get_env(:hueworks, :homekit_pairing_state_module, Hueworks.HomeKit.PairingState).paired?(
-      config.data_path
-    )
+  # The one-time numbering choice reserves ID 1 for the bridge only on an install known to
+  # be unpaired. When the pairing store cannot be read, the IDs are numbered as for a
+  # paired install (its first entity at 1), which keeps a paired install's accessories
+  # where they were and still works for an unpaired one.
+  defp reserve_bridge?(config) do
+    PairingState.configured_status(config.data_path) == {:ok, false}
   end
 
   def serial_number(:light, id), do: "light-#{id}"
@@ -231,5 +274,12 @@ defmodule Hueworks.HomeKit.AccessoryGraph do
   defp topology_empty?(%{lights: [], groups: [], scenes: []}), do: true
   defp topology_empty?(_topology), do: false
 
-  defp display_name(entity), do: Util.display_name(entity)
+  # The one name helper for accessories, services, and the topology hash, so a name is
+  # cut to what its Name characteristic declares everywhere at once.
+  defp display_name(entity) do
+    case Util.display_name(entity) do
+      name when is_binary(name) -> String.slice(name, 0, HAP.Characteristics.Name.max_length())
+      other -> other
+    end
+  end
 end

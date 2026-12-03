@@ -40,56 +40,96 @@ defmodule Hueworks.Control.CircadianPoller do
   end
 
   def run_tick(now \\ DateTime.utc_now()) when is_struct(now, DateTime) do
-    active_scenes = ActiveScenes.list_active_scenes()
     started_at_ms = System.monotonic_time(:millisecond)
 
-    DebugLogging.info("circadian_tick_start active_scene_count=#{length(active_scenes)}")
+    case load_active_scenes() do
+      {:ok, active_scenes} ->
+        DebugLogging.info("circadian_tick_start active_scene_count=#{length(active_scenes)}")
 
-    {applied, failed} =
-      Enum.reduce(active_scenes, {0, 0}, fn active, {applied, failed} ->
-        case Scenes.get_scene(active.scene_id) do
-          nil ->
-            Logger.warning(
-              "circadian_scene_apply result=missing_scene area_id=#{active.area_id} scene_id=#{active.scene_id}"
+        {applied, failed} =
+          Enum.reduce(active_scenes, {0, 0}, fn active, {applied, failed} ->
+            case apply_isolated(active, now) do
+              :applied -> {applied + 1, failed}
+              :failed -> {applied, failed + 1}
+            end
+          end)
+
+        DebugLogging.info(
+          "circadian_tick_end active_scene_count=#{length(active_scenes)} applied=#{applied} failed=#{failed} elapsed_ms=#{System.monotonic_time(:millisecond) - started_at_ms}"
+        )
+
+      :error ->
+        DebugLogging.info(
+          "circadian_tick_end result=failed elapsed_ms=#{System.monotonic_time(:millisecond) - started_at_ms}"
+        )
+    end
+
+    :ok
+  end
+
+  defp load_active_scenes do
+    {:ok, ActiveScenes.list_active_scenes()}
+  rescue
+    exception ->
+      Logger.error(
+        "circadian_tick result=load_failed exception=" <>
+          Exception.format(:error, exception, __STACKTRACE__)
+      )
+
+      :error
+  end
+
+  defp apply_isolated(active, now) do
+    apply_one(active, now)
+  rescue
+    exception ->
+      Logger.error(
+        "circadian_scene_apply result=raised area_id=#{active.area_id} scene_id=#{active.scene_id} exception=" <>
+          Exception.format(:error, exception, __STACKTRACE__)
+      )
+
+      :failed
+  end
+
+  defp apply_one(active, now) do
+    case Scenes.get_scene(active.scene_id) do
+      nil ->
+        Logger.warning(
+          "circadian_scene_apply result=missing_scene area_id=#{active.area_id} scene_id=#{active.scene_id}"
+        )
+
+        :failed
+
+      scene ->
+        trace = %{
+          trace_id: "circadian-#{active.area_id}-#{System.unique_integer([:positive])}",
+          source: "circadian_poller.tick",
+          started_at_ms: System.monotonic_time(:millisecond)
+        }
+
+        case apply_active_scene(scene, active, now, trace) do
+          {:ok, diff, _updated} ->
+            DebugLogging.info(
+              "circadian_scene_apply result=ok area_id=#{scene.area_id} scene_id=#{scene.id} diff_size=#{map_size(diff)}"
             )
 
-            {applied, failed + 1}
+            :applied
 
-          scene ->
-            trace = %{
-              trace_id: "circadian-#{active.area_id}-#{System.unique_integer([:positive])}",
-              source: "circadian_poller.tick",
-              started_at_ms: System.monotonic_time(:millisecond)
-            }
+          {:error, reason} ->
+            Logger.warning(
+              "circadian_scene_apply result=error area_id=#{scene.area_id} scene_id=#{scene.id} reason=#{inspect(reason)}"
+            )
 
-            case apply_active_scene(scene, active, now, trace) do
-              {:ok, diff, _updated} ->
-                DebugLogging.info(
-                  "circadian_scene_apply result=ok area_id=#{scene.area_id} scene_id=#{scene.id} diff_size=#{map_size(diff)}"
-                )
+            :failed
 
-                {applied + 1, failed}
+          other ->
+            Logger.warning(
+              "circadian_scene_apply result=unexpected area_id=#{scene.area_id} scene_id=#{scene.id} value=#{inspect(other)}"
+            )
 
-              {:error, reason} ->
-                Logger.warning(
-                  "circadian_scene_apply result=error area_id=#{scene.area_id} scene_id=#{scene.id} reason=#{inspect(reason)}"
-                )
-
-                {applied, failed + 1}
-
-              other ->
-                Logger.warning(
-                  "circadian_scene_apply result=unexpected area_id=#{scene.area_id} scene_id=#{scene.id} value=#{inspect(other)}"
-                )
-
-                {applied, failed + 1}
-            end
+            :failed
         end
-      end)
-
-    DebugLogging.info(
-      "circadian_tick_end active_scene_count=#{length(active_scenes)} applied=#{applied} failed=#{failed} elapsed_ms=#{System.monotonic_time(:millisecond) - started_at_ms}"
-    )
+    end
   end
 
   defp apply_active_scene(scene, active_scene, now, trace) do

@@ -1,6 +1,15 @@
 defmodule Hueworks.Control.Executor do
   @moduledoc """
   Executes control plans with per-bridge throttling.
+
+  The executor process owns the queues, the pacing clocks, the desired-revision check
+  before each send, retries, and settlement. It never waits on a bridge: each dispatch
+  runs in a task under the executor's own task supervisor, and its result comes back as a
+  message. Each bridge has at most one request in flight, and its requests go out in
+  queue order; a slow or unreachable bridge delays only its own commands, and accepting a
+  command (`enqueue/2`) never waits on a dispatch. A dispatch that raises, exits, or
+  outlives `:dispatch_timeout_ms` (default 30 000, a backstop above the clients' own
+  timeouts) is treated as a failed request and retried like any other.
   """
 
   use GenServer
@@ -25,26 +34,54 @@ defmodule Hueworks.Control.Executor do
   @default_group_rates %{hue: 1}
   @default_max_retries 3
   @default_backoff_ms 250
+  @default_dispatch_timeout_ms 30_000
 
   def start_link(opts \\ []) do
     name = Keyword.get(opts, :name, __MODULE__)
     GenServer.start_link(__MODULE__, opts, name: name)
   end
 
+  @doc """
+  Queues actions for dispatch. Returns as soon as the executor has queued them; it never
+  waits on a bridge request. Returns `{:error, :executor_unavailable}`, and logs a
+  warning, when the executor is not running or does not answer.
+  """
   def enqueue(actions, opts \\ []) when is_list(actions) do
     if enabled?() do
       server = Keyword.get(opts, :server, default_server())
       mode = Keyword.get(opts, :mode, :replace_targets)
-      GenServer.call(server, {:enqueue, actions, mode})
+
+      try do
+        GenServer.call(server, {:enqueue, actions, mode})
+      catch
+        :exit, reason ->
+          Logger.warning(
+            "executor_enqueue_failed server=#{inspect(server)} actions=#{length(actions)} reason=#{inspect(call_exit_reason(reason))}"
+          )
+
+          {:error, :executor_unavailable}
+      end
     else
       {:ok, :disabled}
     end
   end
 
+  @doc """
+  Reports queue lengths, rates, pacing clocks, and the settlement count. While a request
+  is in flight the reply waits until none is, so it reflects what the dispatch left
+  behind; the executor goes on accepting commands meanwhile.
+  """
   def stats(server \\ nil) do
     GenServer.call(server || default_server(), :stats)
   end
 
+  @doc """
+  For tests and diagnostics; nothing in the application calls it. Waits for every request
+  in flight and handles its result, then runs one round over the bridges in which each
+  dispatch is sent and awaited before the next bridge is looked at (with `force: true`,
+  regardless of pacing and backoff). The executor is blocked for as long as those
+  dispatches take.
+  """
   def tick(server \\ nil, opts \\ []) do
     force = Keyword.get(opts, :force, false)
     GenServer.call(server || default_server(), {:tick, force})
@@ -60,6 +97,8 @@ defmodule Hueworks.Control.Executor do
     group_rate_fun = Keyword.get(opts, :group_rate_fun, &group_rate/1)
     settlement_floor_ms = Keyword.get(opts, :settlement_floor_ms, 750)
     settlement_grace_ms = Keyword.get(opts, :settlement_grace_ms, 0)
+    dispatch_timeout_ms = Keyword.get(opts, :dispatch_timeout_ms, @default_dispatch_timeout_ms)
+    {:ok, task_supervisor} = Task.Supervisor.start_link()
 
     {:ok,
      %{
@@ -78,7 +117,11 @@ defmodule Hueworks.Control.Executor do
        bridge_rate_fun: bridge_rate_fun,
        group_rate_fun: group_rate_fun,
        settlement_floor_ms: settlement_floor_ms,
-       settlement_grace_ms: settlement_grace_ms
+       settlement_grace_ms: settlement_grace_ms,
+       dispatch_timeout_ms: dispatch_timeout_ms,
+       task_supervisor: task_supervisor,
+       in_flight: %{},
+       stats_waiters: []
      }}
   end
 
@@ -90,32 +133,24 @@ defmodule Hueworks.Control.Executor do
   end
 
   @impl true
-  def handle_call(:stats, _from, state) do
-    queues =
-      Enum.map(state.queues, fn {bridge_id, queue} ->
-        {bridge_id, :queue.len(queue)}
-      end)
-
-    {:reply,
-     %{
-       queues: Map.new(queues),
-       bridge_rates: state.bridge_rates,
-       group_rates: state.group_rates,
-       last_sent: state.last_sent,
-       last_group_sent: state.last_group_sent,
-       settlements: map_size(state.settlements)
-     }, state}
+  def handle_call(:stats, from, state) do
+    if map_size(state.in_flight) == 0 do
+      {:reply, stats_reply(state), state}
+    else
+      {:noreply, %{state | stats_waiters: [from | state.stats_waiters]}}
+    end
   end
 
   @impl true
   def handle_call({:tick, force}, _from, state) do
-    {state, had_work, has_pending} = dispatch_tick(state, force)
+    state = await_all_in_flight(state)
+    {state, had_work, has_pending} = dispatch_tick(state, force, :await)
     {:reply, %{had_work: had_work, has_pending: has_pending}, state}
   end
 
   @impl true
   def handle_info(:tick, state) do
-    {state, had_work, has_pending} = dispatch_tick(state)
+    {state, had_work, has_pending} = dispatch_tick(state, false, :in_flight)
 
     state =
       if had_work or has_pending do
@@ -125,6 +160,24 @@ defmodule Hueworks.Control.Executor do
       end
 
     {:noreply, state}
+  end
+
+  @impl true
+  def handle_info({ref, {:dispatch_result, _result, _completed_ms} = reply}, state)
+      when is_reference(ref) do
+    {:noreply, handle_dispatch_message({ref, reply}, state)}
+  end
+
+  @impl true
+  def handle_info({:DOWN, ref, :process, _pid, _reason} = message, state)
+      when is_reference(ref) do
+    {:noreply, handle_dispatch_message(message, state)}
+  end
+
+  @impl true
+  def handle_info({:dispatch_timeout, _bridge_id, ref} = message, state)
+      when is_reference(ref) do
+    {:noreply, handle_dispatch_message(message, state)}
   end
 
   @impl true
@@ -144,18 +197,36 @@ defmodule Hueworks.Control.Executor do
       not Hueworks.RuntimeIO.disabled?()
   end
 
+  # The exit of a `GenServer.call` carries the call's arguments, here the whole batch of
+  # actions; the log keeps only the reason.
+  defp call_exit_reason({reason, {GenServer, :call, _args}}), do: reason
+  defp call_exit_reason(reason), do: reason
+
   defp default_server do
     Application.get_env(:hueworks, :control_executor_server, __MODULE__)
   end
 
   defp enqueue_actions(state, actions, mode) do
+    {current, stale} = Enum.split_with(actions, &DesiredState.action_current?/1)
+
+    # A stale incoming action is replanned only for lights that nothing queued and nothing
+    # current in this batch already covers (see `Convergence.stale_recovery_actions/3`).
+    covered =
+      state.queues
+      |> Map.values()
+      |> Enum.flat_map(&:queue.to_list/1)
+      |> Kernel.++(current)
+      |> covered_light_ids()
+
+    replan_state = with_in_flight_revisions(state)
+
     actions_by_bridge =
       actions
       |> Enum.flat_map(fn action ->
-        if DesiredState.action_current?(action) do
-          [action]
+        if action in stale do
+          Convergence.stale_recovery_actions(action, replan_state, covered)
         else
-          Convergence.stale_recovery_actions(action, state)
+          [action]
         end
       end)
       |> Enum.uniq_by(&action_target/1)
@@ -220,10 +291,12 @@ defmodule Hueworks.Control.Executor do
     end)
   end
 
+  # A same-target action is replaced in place and keeps its queue position. Actions for
+  # other targets stay queued: one that newer intent made obsolete fails the desired-
+  # revision check at dispatch and is replanned there.
   defp replace_queued_targets(existing_queue, incoming_actions) do
     incoming_by_target = Map.new(incoming_actions, &{action_target(&1), &1})
     incoming_targets = incoming_by_target |> Map.keys() |> MapSet.new()
-    replacement_scope = replacement_scope(incoming_actions)
 
     {queued_actions, remaining_targets} =
       existing_queue
@@ -235,9 +308,6 @@ defmodule Hueworks.Control.Executor do
           MapSet.member?(targets_acc, target) ->
             {[Map.fetch!(incoming_by_target, target) | actions_acc],
              MapSet.delete(targets_acc, target)}
-
-          in_replacement_scope?(existing, replacement_scope) ->
-            {actions_acc, targets_acc}
 
           true ->
             {[existing | actions_acc], targets_acc}
@@ -255,19 +325,30 @@ defmodule Hueworks.Control.Executor do
     |> Enum.reduce(:queue.new(), &:queue.in/2)
   end
 
-  defp replacement_scope(actions) do
+  defp action_target(action), do: {Map.get(action, :type), Map.get(action, :id)}
+
+  defp covered_light_ids(actions) do
     actions
-    |> Enum.map(&Map.get(&1, :trace_area_id))
-    |> Enum.reject(&is_nil/1)
+    |> Enum.flat_map(&(&1 |> ensure_light_ids() |> Map.fetch!(:light_ids)))
     |> MapSet.new()
   end
 
-  defp in_replacement_scope?(action, replacement_scope) do
-    MapSet.size(replacement_scope) > 0 and
-      MapSet.member?(replacement_scope, Map.get(action, :trace_area_id))
-  end
+  # Appends the actions whose target nothing in the queue holds yet, in order.
+  defp append_unqueued_targets(queue, actions) do
+    queued_targets = queue |> :queue.to_list() |> MapSet.new(&action_target/1)
 
-  defp action_target(action), do: {Map.get(action, :type), Map.get(action, :id)}
+    actions
+    |> Enum.reduce({queue, queued_targets}, fn action, {queue_acc, targets} ->
+      target = action_target(action)
+
+      if MapSet.member?(targets, target) do
+        {queue_acc, targets}
+      else
+        {:queue.in(action, queue_acc), MapSet.put(targets, target)}
+      end
+    end)
+    |> elem(0)
+  end
 
   defp ensure_timer(%{timer_ref: nil} = state) do
     ref = Process.send_after(self(), :tick, 0)
@@ -297,10 +378,13 @@ defmodule Hueworks.Control.Executor do
     end
   end
 
-  # Each bridge is admitted against the clock as it stands when its turn comes, not the
-  # start of the tick: a slow synchronous dispatch to one bridge must not give the next
-  # bridge a stale timestamp for pacing or tracing.
-  defp dispatch_tick(state, force \\ false) do
+  # One round over the bridges. A bridge with a request in flight is skipped, so each
+  # bridge has at most one request out and its requests go in queue order. In `:in_flight`
+  # mode (the timer) a dispatch is started and left running; in `:await` mode (`tick/2`)
+  # each dispatch is awaited and handled before the next bridge is looked at. Each bridge
+  # is admitted against the clock as it stands when its turn comes, not the start of the
+  # round: an awaited dispatch to one bridge must not give the next a stale timestamp.
+  defp dispatch_tick(state, force, mode) do
     {state, had_work} =
       Enum.reduce(
         state.queues,
@@ -311,97 +395,281 @@ defmodule Hueworks.Control.Executor do
           interval = interval_ms(rate)
           last = Map.get(state_acc.last_sent, bridge_id, now - interval)
 
-          if :queue.is_empty(queue) or (not force and now - last < interval) do
-            {state_acc, worked}
-          else
-            {action_result, updated_queue} =
-              if force do
-                case :queue.out(queue) do
-                  {:empty, _} -> {:none, queue}
-                  {{:value, action}, rest} -> {{:action, action}, rest}
-                end
-              else
-                case next_action(queue, now, group_ready?(state_acc, bridge_id, now)) do
-                  {:none, rest} -> {:none, rest}
-                  {:action, action, rest} -> {{:action, action}, rest}
-                end
-              end
+          cond do
+            Map.has_key?(state_acc.in_flight, bridge_id) ->
+              {state_acc, worked}
 
-            case action_result do
-              :none ->
-                {%{state_acc | queues: Map.put(state_acc.queues, bridge_id, updated_queue)},
-                 worked}
+            :queue.is_empty(queue) or (not force and now - last < interval) ->
+              {state_acc, worked}
 
-              {:action, action} ->
-                if DesiredState.action_current?(action) do
-                  dispatch_started_ms = now
-                  Trace.log_dispatch_start(action, dispatch_started_ms, :queue.len(updated_queue))
-                  result = state_acc.dispatch_fun.(action)
-                  dispatch_completed_ms = state_acc.now_fn.(:millisecond)
-
-                  Trace.log_dispatch_end(
-                    action,
-                    result,
-                    dispatch_started_ms,
-                    dispatch_completed_ms
-                  )
-
-                  case normalize_dispatch_result(result) do
-                    {:ok, receipt} ->
-                      state_acc =
-                        Convergence.register_dispatch(
-                          action,
-                          receipt,
-                          dispatch_completed_ms,
-                          state_acc
-                        )
-
-                      state_acc =
-                        state_acc
-                        |> record_attempt(bridge_id, action, now)
-                        |> Map.put(:queues, Map.put(state_acc.queues, bridge_id, updated_queue))
-                        |> Map.put(
-                          :dispatched_revisions,
-                          mark_dispatched(state_acc.dispatched_revisions, action)
-                        )
-
-                      {state_acc, true}
-
-                    {:error, reason} ->
-                      updated_queue =
-                        if permanent_failure?(reason) do
-                          log_rejected(action, reason)
-                          updated_queue
-                        else
-                          requeue_action(updated_queue, action, now, state_acc)
-                        end
-
-                      # A refused request still reached the bridge and counts against its
-                      # budget; only revision and settlement tracking are success-only.
-                      state_acc =
-                        state_acc
-                        |> record_attempt(bridge_id, action, now)
-                        |> Map.put(:queues, Map.put(state_acc.queues, bridge_id, updated_queue))
-
-                      {state_acc, true}
+            true ->
+              {action_result, updated_queue} =
+                if force do
+                  case :queue.out(queue) do
+                    {:empty, _} -> {:none, queue}
+                    {{:value, action}, rest} -> {{:action, action}, rest}
                   end
                 else
-                  recovery_actions = Convergence.stale_recovery_actions(action, state_acc)
-                  refreshed_queue = replace_queued_targets(updated_queue, recovery_actions)
-
-                  {%{state_acc | queues: Map.put(state_acc.queues, bridge_id, refreshed_queue)},
-                   true}
+                  case next_action(queue, now, group_ready?(state_acc, bridge_id, now)) do
+                    {:none, rest} -> {:none, rest}
+                    {:action, action, rest} -> {{:action, action}, rest}
+                  end
                 end
-            end
+
+              case action_result do
+                :none ->
+                  {%{state_acc | queues: Map.put(state_acc.queues, bridge_id, updated_queue)},
+                   worked}
+
+                {:action, action} ->
+                  if DesiredState.action_current?(action) do
+                    state_acc =
+                      state_acc
+                      |> start_dispatch(bridge_id, action, updated_queue, now)
+                      |> maybe_await_dispatch(bridge_id, mode)
+
+                    {state_acc, true}
+                  else
+                    # The actions still queued were planned from intent at least as new as
+                    # this one: its replan covers only the lights none of them covers, and
+                    # never takes the place of a queued action.
+                    covered = updated_queue |> :queue.to_list() |> covered_light_ids()
+
+                    recovery_actions =
+                      Convergence.stale_recovery_actions(
+                        action,
+                        with_in_flight_revisions(state_acc),
+                        covered
+                      )
+
+                    refreshed_queue = append_unqueued_targets(updated_queue, recovery_actions)
+
+                    {%{state_acc | queues: Map.put(state_acc.queues, bridge_id, refreshed_queue)},
+                     true}
+                  end
+              end
           end
         end
       )
 
-    has_pending =
-      state.queues
-      |> Enum.any?(fn {_bridge_id, queue} -> not :queue.is_empty(queue) end)
+    {state, had_work, any_pending?(state)}
+  end
 
-    {state, had_work, has_pending}
+  defp any_pending?(state) do
+    Enum.any?(state.queues, fn {_bridge_id, queue} -> not :queue.is_empty(queue) end)
+  end
+
+  # The queue without the action is stored and the attempt recorded at send time: pacing
+  # clocks start when a request is sent and count refused requests. The task runs only the
+  # dispatch function and reads the completion time as soon as it returns.
+  defp start_dispatch(state, bridge_id, action, updated_queue, now) do
+    Trace.log_dispatch_start(action, now, :queue.len(updated_queue))
+
+    dispatch_fun = state.dispatch_fun
+    now_fn = state.now_fn
+
+    task =
+      Task.Supervisor.async_nolink(state.task_supervisor, fn ->
+        result = dispatch_fun.(action)
+        {:dispatch_result, result, now_fn.(:millisecond)}
+      end)
+
+    timer =
+      Process.send_after(
+        self(),
+        {:dispatch_timeout, bridge_id, task.ref},
+        state.dispatch_timeout_ms
+      )
+
+    entry = %{ref: task.ref, pid: task.pid, action: action, started_ms: now, timer: timer}
+
+    %{state | queues: Map.put(state.queues, bridge_id, updated_queue)}
+    |> record_attempt(bridge_id, action, now)
+    |> Map.put(:in_flight, Map.put(state.in_flight, bridge_id, entry))
+  end
+
+  defp maybe_await_dispatch(state, bridge_id, :await), do: await_dispatch(state, bridge_id)
+  defp maybe_await_dispatch(state, _bridge_id, :in_flight), do: state
+
+  defp await_all_in_flight(state) do
+    state.in_flight
+    |> Map.keys()
+    |> Enum.reduce(state, &await_dispatch(&2, &1))
+  end
+
+  # Waits for this bridge's request to finish, however it finishes. The timeout message
+  # is one of the three, so the wait is bounded by `:dispatch_timeout_ms`.
+  defp await_dispatch(state, bridge_id) do
+    %{ref: ref} = Map.fetch!(state.in_flight, bridge_id)
+
+    receive do
+      {^ref, {:dispatch_result, _result, _completed_ms} = reply} ->
+        handle_dispatch_message({ref, reply}, state)
+
+      {:DOWN, ^ref, :process, _pid, _reason} = message ->
+        handle_dispatch_message(message, state)
+
+      {:dispatch_timeout, ^bridge_id, ^ref} = message ->
+        handle_dispatch_message(message, state)
+    end
+  end
+
+  # Messages for a request that is no longer in flight (a late reply after a timeout, a
+  # timer that fired as the result arrived) are ignored.
+  defp handle_dispatch_message({ref, {:dispatch_result, result, completed_ms}}, state) do
+    case in_flight_bridge(state, ref) do
+      nil ->
+        state
+
+      bridge_id ->
+        Process.demonitor(ref, [:flush])
+        finish_dispatch(state, bridge_id, result, completed_ms)
+    end
+  end
+
+  defp handle_dispatch_message({:DOWN, ref, :process, _pid, reason}, state) do
+    case in_flight_bridge(state, ref) do
+      nil ->
+        state
+
+      bridge_id ->
+        finish_dispatch(
+          state,
+          bridge_id,
+          {:error, {:dispatch_crashed, reason}},
+          state.now_fn.(:millisecond)
+        )
+    end
+  end
+
+  defp handle_dispatch_message({:dispatch_timeout, bridge_id, ref}, state) do
+    case Map.get(state.in_flight, bridge_id) do
+      %{ref: ^ref, pid: pid, action: action} ->
+        Process.exit(pid, :kill)
+        Process.demonitor(ref, [:flush])
+
+        Logger.warning(
+          "executor_dispatch_timeout type=#{inspect(action.type)} id=#{inspect(action.id)} bridge_id=#{inspect(bridge_id)} timeout_ms=#{state.dispatch_timeout_ms}"
+        )
+
+        finish_dispatch(
+          state,
+          bridge_id,
+          {:error, :dispatch_timeout},
+          state.now_fn.(:millisecond)
+        )
+
+      _ ->
+        state
+    end
+  end
+
+  defp in_flight_bridge(state, ref) do
+    Enum.find_value(state.in_flight, fn
+      {bridge_id, %{ref: ^ref}} -> bridge_id
+      _ -> nil
+    end)
+  end
+
+  # Handles a finished request, whichever path was waiting for it. A failure is requeued
+  # into the queue as it stands now, with the backoff counted from the send, unless an
+  # action for the same target was accepted during the flight: that one carries intent at
+  # least as new.
+  defp finish_dispatch(state, bridge_id, result, completed_ms) do
+    %{action: action, started_ms: started_ms, timer: timer} =
+      Map.fetch!(state.in_flight, bridge_id)
+
+    Process.cancel_timer(timer)
+    Trace.log_dispatch_end(action, result, started_ms, completed_ms)
+
+    state =
+      case normalize_dispatch_result(result) do
+        {:ok, receipt} ->
+          state = Convergence.register_dispatch(action, receipt, completed_ms, state)
+
+          %{
+            state
+            | dispatched_revisions: mark_dispatched(state.dispatched_revisions, action)
+          }
+
+        {:error, reason} ->
+          queue = Map.get(state.queues, bridge_id, :queue.new())
+
+          queue =
+            cond do
+              permanent_failure?(reason) ->
+                log_rejected(action, reason)
+                queue
+
+              target_queued?(queue, action) ->
+                queue
+
+              true ->
+                requeue_action(queue, action, started_ms, state)
+            end
+
+          %{state | queues: Map.put(state.queues, bridge_id, queue)}
+      end
+
+    state = %{state | in_flight: Map.delete(state.in_flight, bridge_id)}
+    state = if any_pending?(state), do: ensure_timer(state), else: state
+    reply_stats_waiters(state)
+  end
+
+  defp target_queued?(queue, action) do
+    target = action_target(action)
+    queue |> :queue.to_list() |> Enum.any?(&(action_target(&1) == target))
+  end
+
+  # A light whose current revision is on the wire counts as dispatched for a stale replan.
+  # Revisions only grow, so the newer of the two is the one that can still be current.
+  defp with_in_flight_revisions(%{in_flight: in_flight} = state) when map_size(in_flight) == 0,
+    do: state
+
+  defp with_in_flight_revisions(state) do
+    revisions =
+      state.in_flight
+      |> Map.values()
+      |> Enum.reduce(state.dispatched_revisions, fn
+        %{action: %{desired_revisions: revisions}}, acc when is_map(revisions) ->
+          Map.merge(acc, revisions, fn _key, left, right -> max(left, right) end)
+
+        _entry, acc ->
+          acc
+      end)
+
+    %{state | dispatched_revisions: revisions}
+  end
+
+  defp stats_reply(state) do
+    queues =
+      Enum.map(state.queues, fn {bridge_id, queue} ->
+        {bridge_id, :queue.len(queue)}
+      end)
+
+    %{
+      queues: Map.new(queues),
+      bridge_rates: state.bridge_rates,
+      group_rates: state.group_rates,
+      last_sent: state.last_sent,
+      last_group_sent: state.last_group_sent,
+      settlements: map_size(state.settlements)
+    }
+  end
+
+  defp reply_stats_waiters(%{stats_waiters: []} = state), do: state
+
+  defp reply_stats_waiters(%{in_flight: in_flight} = state) when map_size(in_flight) > 0,
+    do: state
+
+  defp reply_stats_waiters(state) do
+    reply = stats_reply(state)
+
+    state.stats_waiters
+    |> Enum.reverse()
+    |> Enum.each(&GenServer.reply(&1, reply))
+
+    %{state | stats_waiters: []}
   end
 
   # Looked up only when the bridge actually receives group commands, since the default
@@ -440,9 +708,10 @@ defmodule Hueworks.Control.Executor do
     end
   end
 
-  # A bridge that refused the command as sent will refuse it again; only a busy bridge is
-  # worth retrying.
+  # A bridge that refused the command as sent will refuse it again, and a disabled bridge
+  # is not commanded at all; only a busy bridge is worth retrying.
   defp permanent_failure?({:hue_rejected, _errors}), do: true
+  defp permanent_failure?(:bridge_disabled), do: true
   defp permanent_failure?(_reason), do: false
 
   defp log_rejected(action, reason) do

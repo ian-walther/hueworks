@@ -4,7 +4,9 @@ defmodule Hueworks.HomeAssistant.Export.Router.SceneCommands do
   require Logger
 
   alias Hueworks.ActiveScenes
+  alias Hueworks.Control.TransitionPolicy
   alias Hueworks.HomeAssistant.Export.Entities
+  alias Hueworks.HomeAssistant.Export.Messages
   alias Hueworks.Scenes
   alias Hueworks.Schemas.Scene
 
@@ -35,28 +37,23 @@ defmodule Hueworks.HomeAssistant.Export.Router.SceneCommands do
 
   def handle_area_select_command(area_id, payload)
       when is_integer(area_id) and is_binary(payload) do
-    case area_select_command(payload) do
+    case area_select_command(area_id, payload) do
       {:clear, _opts} ->
         ActiveScenes.clear_for_area(area_id)
 
-      {:select, option_label, opts} ->
-        area_id
-        |> Entities.scene_for_area_option(option_label)
-        |> case do
-          %Scene{} = scene ->
-            trace = %{source: :home_assistant_mqtt_export_select}
+      {:select, %Scene{} = scene, opts} ->
+        trace = %{source: :home_assistant_mqtt_export_select}
 
-            case Scenes.activate_scene(scene.id, Keyword.put(opts, :trace, trace)) do
-              {:ok, _diff, _updated} ->
-                :ok
+        case Scenes.activate_scene(scene.id, Keyword.put(opts, :trace, trace)) do
+          {:ok, _diff, _updated} ->
+            :ok
 
-              {:error, reason} ->
-                Logger.warning("HA export area select activation failed: #{inspect(reason)}")
-            end
-
-          nil ->
-            log_invalid_command("area select", area_id, payload, "unknown option")
+          {:error, reason} ->
+            Logger.warning("HA export area select activation failed: #{inspect(reason)}")
         end
+
+      :unknown_option ->
+        log_invalid_command("area select", area_id, payload, "unknown option")
 
       :error ->
         log_invalid_command("area select", area_id, payload)
@@ -76,32 +73,52 @@ defmodule Hueworks.HomeAssistant.Export.Router.SceneCommands do
     end
   end
 
-  defp area_select_command(payload) do
-    if json_payload?(payload) do
-      case Jason.decode(payload) do
-        {:ok, %{"option" => option_label, "transition_ms" => duration_ms}}
-        when is_binary(option_label) ->
-          transition_opts(duration_ms)
-          |> case do
-            {:ok, opts} -> area_select_option(option_label, opts)
-            :error -> :error
-          end
+  # A payload that is an advertised option selects that scene, even one that looks like
+  # JSON; only a payload that matches no option is read as JSON.
+  defp area_select_command(area_id, payload) do
+    case Entities.scene_for_area_option(area_id, payload) do
+      %Scene{} = scene ->
+        {:select, scene, []}
 
-        _ ->
-          :error
-      end
-    else
-      area_select_option(payload, [])
+      nil ->
+        cond do
+          json_payload?(payload) -> json_area_select_command(area_id, payload)
+          Messages.no_scene_option?(payload) -> {:clear, []}
+          true -> :unknown_option
+        end
     end
   end
 
-  defp area_select_option(option_label, opts) when option_label in ["Manual", "None", ""],
-    do: {:clear, opts}
+  defp json_area_select_command(area_id, payload) do
+    case Jason.decode(payload) do
+      {:ok, %{"option" => option_label, "transition_ms" => duration_ms}}
+      when is_binary(option_label) ->
+        case transition_opts(duration_ms) do
+          {:ok, opts} -> area_select_option(area_id, option_label, opts)
+          :error -> :error
+        end
 
-  defp area_select_option(option_label, opts), do: {:select, option_label, opts}
+      _ ->
+        :error
+    end
+  end
 
-  defp transition_opts(duration_ms) when is_integer(duration_ms) and duration_ms > 0,
-    do: {:ok, [transition_ms: duration_ms]}
+  defp area_select_option(area_id, option_label, opts) do
+    if Messages.no_scene_option?(option_label) do
+      {:clear, opts}
+    else
+      case Entities.scene_for_area_option(area_id, option_label) do
+        %Scene{} = scene -> {:select, scene, opts}
+        nil -> :unknown_option
+      end
+    end
+  end
+
+  defp transition_opts(duration_ms) when is_integer(duration_ms) and duration_ms > 0 do
+    if duration_ms <= TransitionPolicy.max_duration_ms(),
+      do: {:ok, [transition_ms: duration_ms]},
+      else: :error
+  end
 
   defp transition_opts(_duration_ms), do: :error
 

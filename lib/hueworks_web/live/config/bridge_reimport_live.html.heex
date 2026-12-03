@@ -283,8 +283,14 @@
               <p :if={item.status == :duplicate} class="hw-review-note">
                 This Home Assistant entity appears to mirror a native entity. The safe default imports hidden bookkeeping for bridge topology.
               </p>
-              <p :if={item.status == :ambiguous_identity} class="hw-review-note">
-                HueWorks found conflicting identity information and will keep this entity separate.
+              <p :if={item.status == :ambiguous_identity and not is_nil(item.current)} class="hw-review-note">
+                HueWorks already has a <%= String.downcase(item.type_label) %> with this source ID but a different hardware identity. Keep separate changes nothing. Same <%= String.downcase(item.type_label) %> refreshes that <%= String.downcase(item.type_label) %> in place: it keeps its HueWorks settings and takes this bridge identity.
+                <%= if Map.get(item, :old_row_deletable?) do %>
+                  Delete old <%= String.downcase(item.type_label) %> deletes that <%= String.downcase(item.type_label) %> and its HueWorks settings; the next reimport offers this bridge <%= String.downcase(item.type_label) %> as new.
+                <% end %>
+              </p>
+              <p :if={item.status == :ambiguous_identity and is_nil(item.current)} class="hw-review-note">
+                More than one stored <%= String.downcase(item.type_label) %> has this hardware identity, so HueWorks keeps this <%= String.downcase(item.type_label) %> separate.
               </p>
             </div>
             <div class="hw-review-decision">
@@ -297,7 +303,7 @@
                 <input type="hidden" name="type" value={if item.type == :light, do: "lights", else: "groups"} />
                 <input type="hidden" name="source_id" value={item.source_id} />
                 <select id={"resolution-#{item.type}-#{item.source_id}"} class="hw-field-select" name="resolution">
-                  <%= for {label, value} <- HueworksWeb.BridgeReimportLive.resolution_options(item.status) do %>
+                  <%= for {label, value} <- HueworksWeb.BridgeReimportLive.item_resolution_options(item) do %>
                     <option value={value} selected={item.resolution == value}><%= label %></option>
                   <% end %>
                 </select>
@@ -332,6 +338,10 @@
         </div>
       </article>
     </section>
+
+    <HueworksWeb.ConfigComponents.not_imported entries={
+      Hueworks.Import.Normalize.skipped(@normalized_import)
+    } />
 
     <aside
       :if={HueworksWeb.BridgeReimportLive.review_attention?(@review.summary)}

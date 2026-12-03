@@ -5,6 +5,7 @@ defmodule Hueworks.Lights do
 
   import Ecto.Query, only: [from: 2]
 
+  alias Hueworks.ForeignKeys
   alias Hueworks.HomeAssistant.Export, as: HomeAssistantExport
   alias Hueworks.HomeKit
   alias Hueworks.Kelvin
@@ -12,7 +13,18 @@ defmodule Hueworks.Lights do
   alias Hueworks.Schemas.Group
   alias Hueworks.Schemas.GroupLight
   alias Hueworks.Schemas.Light
+  alias Hueworks.Schemas.Area
   alias Hueworks.Repo
+
+  @doc "Each light's own Area, by light ID (nil for a light with none)."
+  def area_ids_by_light([]), do: %{}
+
+  def area_ids_by_light(light_ids) when is_list(light_ids) do
+    light_ids = Enum.uniq(light_ids)
+
+    Repo.all(from(l in Light, where: l.id in ^light_ids, select: {l.id, l.area_id}))
+    |> Map.new()
+  end
 
   def list_controllable_lights(include_disabled \\ false, include_linked \\ false) do
     excluded_light_ids =
@@ -75,7 +87,7 @@ defmodule Hueworks.Lights do
     with :ok <- validate_canonical_link(light, attrs) do
       light
       |> Light.changeset(attrs)
-      |> Repo.update()
+      |> ForeignKeys.write([{:area_id, Area}, {:canonical_light_id, Light}], &Repo.update/1)
     end
   end
 

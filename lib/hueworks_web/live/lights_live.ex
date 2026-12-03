@@ -5,6 +5,7 @@ defmodule HueworksWeb.LightsLive do
 
   alias HueworksWeb.LightsLive.ActionFlow
   alias HueworksWeb.LightsLive.EditFlow
+  alias HueworksWeb.LightsLive.EntityCard
   alias HueworksWeb.LightsLive.Editor
   alias HueworksWeb.LightsLive.FilterState
   alias HueworksWeb.LightsLive.Filters
@@ -33,7 +34,7 @@ defmodule HueworksWeb.LightsLive do
 
   @impl true
   def handle_params(params, _uri, socket) do
-    updates = FilterState.param_updates(params)
+    updates = FilterState.param_updates(params, socket.assigns.areas)
 
     if map_size(updates) > 0 do
       {:noreply, assign(socket, FilterState.store(socket.assigns, updates))}

@@ -5,8 +5,11 @@ defmodule Hueworks.Import.Fetch.Caseta do
 
   require Logger
 
+  alias Hueworks.ConnectionTest
   alias Hueworks.Control.CasetaLeap
   alias Hueworks.Import.Fetch.Common
+
+  @expected_lists %{"/device" => "Devices", "/button" => "Buttons"}
 
   def fetch do
     :caseta
@@ -19,45 +22,102 @@ defmodule Hueworks.Import.Fetch.Caseta do
     fetch_snapshot(bridge, false)
   end
 
+  # Any failed connect or read raises. A partial snapshot would read as "this bridge has no
+  # Picos or lights", which the Pico sync and reimport would act on by deleting rows.
   defp fetch_snapshot(bridge, log?) do
-    {:ok, socket} = connect(bridge)
-    :ok = CasetaLeap.set_socket_opts(:ssl, socket, active: false, packet: :line)
+    socket = connect!(bridge)
 
-    if log? do
-      Logger.info("Fetching Lutron devices...")
+    try do
+      case CasetaLeap.set_socket_opts(:ssl, socket, active: false, packet: :line) do
+        :ok -> :ok
+        {:error, reason} -> raise ConnectionTest.Message.transport(:caseta, bridge.host, reason)
+      end
+
+      if log? do
+        Logger.info("Fetching Lutron devices...")
+      end
+
+      devices = read_endpoint!(socket, bridge.host, "/device")
+
+      if log? do
+        Logger.info("Fetching Lutron buttons...")
+      end
+
+      buttons = read_endpoint!(socket, bridge.host, "/button")
+
+      %{
+        bridge_ip: bridge.host,
+        lights: lutron_lights(devices),
+        pico_buttons: lutron_buttons(devices, buttons)
+      }
+    after
+      :ssl.close(socket)
     end
-
-    devices = read_endpoint(socket, "/device")
-
-    if log? do
-      Logger.info("Fetching Lutron buttons...")
-    end
-
-    buttons = read_endpoint(socket, "/button")
-
-    lights = lutron_lights(devices)
-    pico_buttons = lutron_buttons(devices, buttons)
-
-    :ssl.close(socket)
-
-    %{
-      bridge_ip: bridge.host,
-      lights: lights,
-      pico_buttons: pico_buttons
-    }
   end
 
-  defp connect(bridge) do
+  defp connect!(bridge) do
     case CasetaLeap.connect(bridge) do
       {:ok, socket} ->
-        {:ok, socket}
+        socket
 
       {:error, :missing_credentials} ->
         raise "Missing Caseta TLS credentials for bridge #{bridge.name} (#{bridge.host})"
 
       {:error, reason} ->
         Logger.warning("Lutron connection failed: #{inspect(reason)}")
-        {:error, reason}
+        raise ConnectionTest.Caseta.connect_error_message(bridge.host, reason)
+    end
+  end
+
+  defp read_endpoint!(socket, host, url) do
+    case read_endpoint(socket, url) do
+      # The reason (`:closed`, `:timeout`, a send error) is logged by `read_endpoint/5`;
+      # the message names the bridge and the read only.
+      %{error: _reason} ->
+        raise "Caseta at #{host} stopped answering while HueWorks read #{url}. " <>
+                "Retry once the bridge is idle."
+
+      %{responses: responses} = result ->
+        Enum.each(responses, &require_success!(&1, host, url))
+
+        unless no_buttons_reply?(url, responses) do
+          require_list!(result, host, url)
+        end
+
+        result
+    end
+  end
+
+  # A bridge with no button devices answers `/button` with a successful status and no
+  # Body. Only a missing Body means "no buttons": a Body without a Buttons list is still
+  # refused, and when some pages carry a Body, those pages decide. `/device` gets no such
+  # allowance, since the bridge lists itself as a device.
+  defp no_buttons_reply?("/button", responses),
+    do: not Enum.any?(responses, &is_map(&1["Body"]))
+
+  defp no_buttons_reply?(_url, _responses), do: false
+
+  defp require_success!(response, host, url) do
+    case get_in(response, ["Header", "StatusCode"]) do
+      "2" <> _rest ->
+        :ok
+
+      status when is_binary(status) and status != "" ->
+        raise "Caseta at #{host} answered #{url} with LEAP status #{status}. " <>
+                "Retry once the bridge is idle."
+
+      _missing ->
+        raise "Caseta at #{host} answered #{url} without a status. " <>
+                "Retry once the bridge is idle."
+    end
+  end
+
+  defp require_list!(%{merged_list_key: key}, host, url) do
+    expected = Map.fetch!(@expected_lists, url)
+
+    if key != expected do
+      raise "Caseta at #{host} answered #{url} without a #{expected} list. " <>
+              "Retry once the bridge is idle."
     end
   end
 
@@ -89,7 +149,7 @@ defmodule Hueworks.Import.Fetch.Caseta do
     else
       {:error, reason} ->
         Logger.warning("Failed to read #{url}: #{inspect(reason)}")
-        %{error: inspect(reason), responses: acc}
+        %{error: inspect(reason)}
     end
   end
 

@@ -54,7 +54,18 @@ defmodule Hueworks.Import.MaterializeTest do
 
     normalized = load_fixture("materialize_ha.json")
 
-    :ok = Materialize.materialize(bridge, normalized, Plan.build_default(normalized))
+    # The bridge already has rows, so this applies as a reimport, where a new entity is
+    # inserted only when the plan holds an explicit entry for it.
+    import_entry = %{"selected" => true, "resolution" => "import"}
+
+    plan =
+      normalized
+      |> Plan.build_default()
+      |> put_in([:lights, "light.studio_a"], import_entry)
+      |> put_in([:lights, "light.studio_b"], import_entry)
+      |> put_in([:groups, "light.studio_group"], import_entry)
+
+    :ok = Materialize.materialize(bridge, normalized, plan)
 
     area = Repo.get_by!(Area, name: "Office")
 
@@ -112,17 +123,9 @@ defmodule Hueworks.Import.MaterializeTest do
     imported_area = insert_area("Bridge Area")
 
     light =
-      insert_light(bridge, %{
-        source_id: "light.office_lamp",
-        area_id: original_area.id,
-        external_id: "ha:light.office_lamp"
-      })
+      insert_light(bridge, %{source_id: "light.office_lamp", area_id: original_area.id})
 
-    insert_group(bridge, %{
-      source_id: "light.office_group",
-      area_id: original_area.id,
-      external_id: "ha:light.office_group"
-    })
+    insert_group(bridge, %{source_id: "light.office_group", area_id: original_area.id})
 
     normalized = load_fixture("materialize_ha.json")
 
@@ -134,7 +137,9 @@ defmodule Hueworks.Import.MaterializeTest do
 
     :ok = Materialize.materialize(bridge, normalized, plan)
 
-    assert Repo.reload!(light).area_id == original_area.id
+    light = Repo.reload!(light)
+    assert {light.name, light.external_id} == {"Office Lamp", "ha-light-1"}
+    assert light.area_id == original_area.id
   end
 
   test "reimport preserve action does not move existing groups to bridge-reported areas" do
@@ -143,18 +148,10 @@ defmodule Hueworks.Import.MaterializeTest do
     imported_area = insert_area("Bridge Group Area")
 
     light =
-      insert_light(bridge, %{
-        source_id: "light.office_lamp",
-        area_id: original_area.id,
-        external_id: "ha:light.office_lamp"
-      })
+      insert_light(bridge, %{source_id: "light.office_lamp", area_id: original_area.id})
 
     group =
-      insert_group(bridge, %{
-        source_id: "light.office_group",
-        area_id: original_area.id,
-        external_id: "ha:light.office_group"
-      })
+      insert_group(bridge, %{source_id: "light.office_group", area_id: original_area.id})
 
     Repo.insert!(%GroupLight{group_id: group.id, light_id: light.id})
 
@@ -168,7 +165,9 @@ defmodule Hueworks.Import.MaterializeTest do
 
     :ok = Materialize.materialize(bridge, normalized, plan)
 
-    assert Repo.reload!(group).area_id == original_area.id
+    group = Repo.reload!(group)
+    assert group.name == "Office Group"
+    assert group.area_id == original_area.id
   end
 
   test "reimport preserve action refreshes existing imported capabilities without touching overrides" do
@@ -263,10 +262,18 @@ defmodule Hueworks.Import.MaterializeTest do
 
     normalized = load_fixture("materialize_ha.json")
 
+    # The stored keys conflict with the incoming ones under the same source IDs, so the
+    # rows are refreshed in place only on an explicit "same entity" choice (BH-IMPR-2).
+    same_entity = %{"selected" => true, "resolution" => "same_entity"}
+
     plan = %{
       areas: %{},
-      lights: %{"light.office_lamp" => true, "light.studio_a" => false, "light.studio_b" => false},
-      groups: %{"light.office_group" => true, "light.studio_group" => false}
+      lights: %{
+        "light.office_lamp" => same_entity,
+        "light.studio_a" => false,
+        "light.studio_b" => false
+      },
+      groups: %{"light.office_group" => same_entity, "light.studio_group" => false}
     }
 
     :ok = Materialize.materialize(bridge, normalized, plan)
@@ -310,7 +317,8 @@ defmodule Hueworks.Import.MaterializeTest do
     group = Repo.reload!(group)
 
     assert group.metadata == %{
-             "members" => ["light.office_lamp"]
+             "members" => ["light.office_lamp"],
+             "unresolved_members" => []
            }
   end
 
@@ -360,22 +368,13 @@ defmodule Hueworks.Import.MaterializeTest do
     bridge = insert_bridge()
 
     existing_light =
-      insert_light(bridge, %{
-        source_id: "light.office_lamp",
-        external_id: "ha:light.office_lamp"
-      })
+      insert_light(bridge, %{source_id: "light.office_lamp"})
 
     extra_existing_light =
-      insert_light(bridge, %{
-        source_id: "light.studio_a",
-        external_id: "ha:light.studio_a"
-      })
+      insert_light(bridge, %{source_id: "light.studio_a"})
 
     group =
-      insert_group(bridge, %{
-        source_id: "light.office_group",
-        external_id: "ha:light.office_group"
-      })
+      insert_group(bridge, %{source_id: "light.office_group"})
 
     Repo.insert!(%GroupLight{group_id: group.id, light_id: existing_light.id})
 
@@ -409,16 +408,10 @@ defmodule Hueworks.Import.MaterializeTest do
     bridge = insert_bridge()
 
     existing_light =
-      insert_light(bridge, %{
-        source_id: "light.office_lamp",
-        external_id: "ha:light.office_lamp"
-      })
+      insert_light(bridge, %{source_id: "light.office_lamp"})
 
     group =
-      insert_group(bridge, %{
-        source_id: "light.office_group",
-        external_id: "ha:light.office_group"
-      })
+      insert_group(bridge, %{source_id: "light.office_group"})
 
     Repo.insert!(%GroupLight{group_id: group.id, light_id: existing_light.id})
 
@@ -464,16 +457,10 @@ defmodule Hueworks.Import.MaterializeTest do
     bridge = insert_bridge()
 
     existing_light =
-      insert_light(bridge, %{
-        source_id: "light.office_lamp",
-        external_id: "ha:light.office_lamp"
-      })
+      insert_light(bridge, %{source_id: "light.office_lamp"})
 
     group =
-      insert_group(bridge, %{
-        source_id: "light.office_group",
-        external_id: "ha:light.office_group"
-      })
+      insert_group(bridge, %{source_id: "light.office_group"})
 
     Repo.insert!(%GroupLight{group_id: group.id, light_id: existing_light.id})
 
@@ -1093,7 +1080,11 @@ defmodule Hueworks.Import.MaterializeTest do
       }
     }
 
-    plan = %{areas: %{}, lights: %{"1" => true}, groups: %{"3" => true}}
+    plan = %{
+      areas: %{},
+      lights: %{"1" => true},
+      groups: %{"3" => %{"selected" => true, "resolution" => "import"}}
+    }
 
     :ok = Materialize.materialize(bridge, normalized, plan)
 

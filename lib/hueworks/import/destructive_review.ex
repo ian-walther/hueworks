@@ -4,6 +4,7 @@ defmodule Hueworks.Import.DestructiveReview do
   import Ecto.Query, only: [from: 2]
 
   alias Hueworks.Import.ReviewPlan
+  alias Hueworks.Picos.ControlGroups
   alias Hueworks.Repo
 
   alias Hueworks.Schemas.{
@@ -11,6 +12,8 @@ defmodule Hueworks.Import.DestructiveReview do
     Group,
     GroupLight,
     Light,
+    PicoButton,
+    PicoDevice,
     Scene,
     SceneComponent,
     SceneComponentLight
@@ -129,7 +132,7 @@ defmodule Hueworks.Import.DestructiveReview do
          "Group: #{display_name(group_display_name, group_name)}"}
       end)
 
-    (scene_dependents ++ group_dependents)
+    (scene_dependents ++ group_dependents ++ pico_dependents(lights_by_id, "light_ids"))
     |> by_source_id()
   end
 
@@ -155,8 +158,56 @@ defmodule Hueworks.Import.DestructiveReview do
       {Map.fetch!(groups_by_id, group_id),
        "Member light: #{display_name(light_display_name, light_name)}"}
     end)
+    |> Kernel.++(pico_dependents(groups_by_id, "group_ids"))
     |> by_source_id()
   end
+
+  # One line per Pico control group that targets the entity (`"light_ids"` or `"group_ids"`)
+  # and, for lights, per Pico button whose stored action targets it.
+  defp pico_dependents(source_id_by_entity_id, ids_key) do
+    devices = Repo.all(PicoDevice)
+
+    control_group_dependents =
+      Enum.flat_map(devices, fn device ->
+        device
+        |> ControlGroups.list_for_device()
+        |> Enum.flat_map(fn control_group ->
+          control_group
+          |> Map.get(ids_key, [])
+          |> Enum.filter(&Map.has_key?(source_id_by_entity_id, &1))
+          |> Enum.map(
+            &{Map.fetch!(source_id_by_entity_id, &1),
+             "Pico: #{pico_name(device)} / #{control_group["name"]}"}
+          )
+        end)
+      end)
+
+    button_dependents =
+      if ids_key == "light_ids" do
+        devices_by_id = Map.new(devices, &{&1.id, &1})
+
+        Repo.all(PicoButton)
+        |> Enum.flat_map(fn button ->
+          device = Map.get(devices_by_id, button.pico_device_id)
+
+          button
+          |> PicoButton.action_config_struct()
+          |> Map.get(:light_ids, [])
+          |> Enum.filter(&Map.has_key?(source_id_by_entity_id, &1))
+          |> Enum.map(
+            &{Map.fetch!(source_id_by_entity_id, &1),
+             "Pico button: #{pico_name(device)} / button #{button.button_number}"}
+          )
+        end)
+      else
+        []
+      end
+
+    control_group_dependents ++ button_dependents
+  end
+
+  defp pico_name(%PicoDevice{} = device), do: display_name(device.display_name, device.name)
+  defp pico_name(_device), do: "Pico"
 
   defp by_source_id(dependencies) do
     dependencies

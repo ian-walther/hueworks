@@ -5,6 +5,8 @@ defmodule Hueworks.HomeAssistant.Authorization do
   alias Hueworks.Schemas.Bridge.Credentials
 
   @callback_path "/config/bridges/home-assistant/callback"
+  # Connect plus receive stays under `TokenProvider`'s 15-second call timeout.
+  @connect_timeout_ms 4_000
   @request_timeout_ms 10_000
 
   def authorize(host, canonical_url, state)
@@ -113,6 +115,7 @@ defmodule Hueworks.HomeAssistant.Authorization do
            Host.http_url(host, "/auth/token"),
            body,
            headers,
+           timeout: @connect_timeout_ms,
            recv_timeout: @request_timeout_ms
          ) do
       {:ok, %HTTPoison.Response{status_code: 200, body: response_body}} ->

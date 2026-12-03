@@ -6,7 +6,7 @@ defmodule Hueworks.HomeKit.Bridge do
 
   alias Hueworks.ActiveScenes
   alias Hueworks.DomainEvents
-  alias Hueworks.HomeKit.{AccessoryGraph, ValueCache, ValueStore}
+  alias Hueworks.HomeKit.{AccessoryGraph, PairingState, ValueCache, ValueStore}
   alias Phoenix.PubSub
 
   @control_topic "control_state"
@@ -37,6 +37,9 @@ defmodule Hueworks.HomeKit.Bridge do
 
   @impl true
   def init(_opts) do
+    # The HAP supervisor is linked; trapping exits keeps a HAP start failure or crash from
+    # taking the bridge (and its supervisor) down. The watchdog tick retries the start.
+    Process.flag(:trap_exit, true)
     PubSub.subscribe(Hueworks.PubSub, @control_topic)
     PubSub.subscribe(Hueworks.PubSub, ActiveScenes.topic())
     PubSub.subscribe(Hueworks.PubSub, DomainEvents.topic())
@@ -46,6 +49,7 @@ defmodule Hueworks.HomeKit.Bridge do
     {:ok,
      %{
        hap_pid: nil,
+       hap_retry?: false,
        topology_hash: nil,
        change_tokens: %{},
        pairing_busy_since_ms: nil,
@@ -129,6 +133,7 @@ defmodule Hueworks.HomeKit.Bridge do
 
     state =
       state
+      |> maybe_retry_hap()
       |> maybe_restart_stuck_pairing()
       |> maybe_schedule_publish_after_pairing()
 
@@ -139,7 +144,24 @@ defmodule Hueworks.HomeKit.Bridge do
     {:noreply, %{state | publish_after_pairing_ref: nil} |> rebuild()}
   end
 
+  def handle_info({:EXIT, pid, reason}, %{hap_pid: pid} = state) when is_pid(pid) do
+    Logger.warning("HomeKit bridge stopped: #{inspect(reason)}; retrying shortly")
+
+    {:noreply,
+     %{
+       state
+       | hap_pid: nil,
+         hap_retry?: true,
+         topology_hash: nil,
+         pairing_busy_since_ms: nil,
+         pairing_shell?: false
+     }}
+  end
+
   def handle_info(_message, state), do: {:noreply, state}
+
+  defp maybe_retry_hap(%{hap_retry?: true, hap_pid: nil} = state), do: rebuild(state)
+  defp maybe_retry_hap(state), do: state
 
   defp rebuild(state) do
     case AccessoryGraph.build() do
@@ -148,6 +170,7 @@ defmodule Hueworks.HomeKit.Bridge do
         |> stop_hap()
         |> reset_notifications()
         |> Map.merge(%{
+          hap_retry?: false,
           topology_hash: nil,
           change_tokens: %{},
           pairing_busy_since_ms: nil,
@@ -175,12 +198,16 @@ defmodule Hueworks.HomeKit.Bridge do
   end
 
   # Until pairing completes only the bridge accessory itself is published, so Apple Home's
-  # add flow does not prompt for child names; children follow shortly after.
+  # add flow does not prompt for child names; children follow shortly after. A pairing store
+  # that cannot be read (another process holds it) is not taken for "unpaired": the full
+  # set stays published, so a paired bridge never drops its accessories on a rebuild.
   defp maybe_pairing_shell(accessory_server, full_hash) do
-    if pairing_state_module().paired?(accessory_server.data_path) do
-      {accessory_server, full_hash, false}
-    else
-      {AccessoryGraph.pairing_shell(accessory_server), "pairing-shell:#{full_hash}", true}
+    case PairingState.configured_status(accessory_server.data_path) do
+      {:ok, false} ->
+        {AccessoryGraph.pairing_shell(accessory_server), "pairing-shell:#{full_hash}", true}
+
+      _paired_or_unknown ->
+        {accessory_server, full_hash, false}
     end
   end
 
@@ -208,6 +235,7 @@ defmodule Hueworks.HomeKit.Bridge do
         %{
           state
           | hap_pid: pid,
+            hap_retry?: false,
             topology_hash: topology_hash,
             change_tokens: %{},
             pairing_busy_since_ms: nil,
@@ -220,6 +248,7 @@ defmodule Hueworks.HomeKit.Bridge do
         %{
           state
           | hap_pid: nil,
+            hap_retry?: true,
             topology_hash: nil,
             change_tokens: %{},
             pairing_busy_since_ms: nil,
@@ -244,7 +273,7 @@ defmodule Hueworks.HomeKit.Bridge do
     if Process.alive?(pid) do
       check_pairing_progress(state)
     else
-      %{state | hap_pid: nil, pairing_busy_since_ms: nil}
+      %{state | hap_pid: nil, hap_retry?: true, topology_hash: nil, pairing_busy_since_ms: nil}
     end
   end
 

@@ -5,6 +5,7 @@ defmodule Hueworks.Schemas.LightState do
   alias Hueworks.Circadian.Config, as: CircadianConfig
   alias Hueworks.Schemas.LightState.Config
   alias Hueworks.Schemas.LightState.ManualConfig
+  alias Hueworks.Schemas.Name
 
   schema "light_states" do
     field(:name, :string)
@@ -20,6 +21,7 @@ defmodule Hueworks.Schemas.LightState do
     light_state
     |> cast(attrs, [:name, :type])
     |> validate_required([:name, :type])
+    |> Name.validate()
     |> cast_type_config(attrs)
   end
 

@@ -5,7 +5,11 @@ defmodule Hueworks.Bridges do
 
   import Ecto.Query, only: [from: 2, limit: 2]
 
+  alias Hueworks.Credentials
+  alias Hueworks.DomainEvents
   alias Hueworks.HomeAssistant.Export, as: HomeAssistantExport
+  alias Hueworks.HomeKit
+  alias Hueworks.Import.GroupCompleteness
   alias Hueworks.Repo
 
   alias Hueworks.Schemas.{
@@ -149,6 +153,9 @@ defmodule Hueworks.Bridges do
 
     result =
       Repo.transaction(fn ->
+        losing_members = groups_losing_members(light_ids)
+        hidden = delete_hidden_duplicates!(light_ids, group_ids)
+
         if light_ids != [] do
           Repo.delete_all(from(scl in SceneComponentLight, where: scl.light_id in ^light_ids))
           Repo.delete_all(from(gl in GroupLight, where: gl.light_id in ^light_ids))
@@ -167,14 +174,14 @@ defmodule Hueworks.Bridges do
           set: [import_complete: false]
         )
 
-        :ok
+        record_surviving_groups!(losing_members, group_ids, hidden)
+        hidden
       end)
 
     case result do
-      {:ok, :ok} ->
-        Enum.each(light_ids, &HomeAssistantExport.remove_light/1)
-        Enum.each(group_ids, &HomeAssistantExport.remove_group/1)
-        result
+      {:ok, {hidden_light_ids, hidden_group_ids}} ->
+        remove_deleted_entities(light_ids ++ hidden_light_ids, group_ids ++ hidden_group_ids)
+        {:ok, :ok}
 
       _ ->
         result
@@ -194,6 +201,9 @@ defmodule Hueworks.Bridges do
 
     result =
       Repo.transaction(fn ->
+        losing_members = groups_losing_members(light_ids)
+        hidden = delete_hidden_duplicates!(light_ids, group_ids)
+
         if light_ids != [] do
           Repo.delete_all(from(scl in SceneComponentLight, where: scl.light_id in ^light_ids))
           Repo.delete_all(from(gl in GroupLight, where: gl.light_id in ^light_ids))
@@ -215,14 +225,14 @@ defmodule Hueworks.Bridges do
           Repo.delete_all(from(pd in PicoDevice, where: pd.bridge_id == ^bridge.id))
         end
 
-        :ok
+        record_surviving_groups!(losing_members, group_ids, hidden)
+        hidden
       end)
 
     case result do
-      {:ok, :ok} ->
-        Enum.each(light_ids, &HomeAssistantExport.remove_light/1)
-        Enum.each(group_ids, &HomeAssistantExport.remove_group/1)
-        result
+      {:ok, {hidden_light_ids, hidden_group_ids}} ->
+        remove_deleted_entities(light_ids ++ hidden_light_ids, group_ids ++ hidden_group_ids)
+        {:ok, :ok}
 
       _ ->
         result
@@ -236,15 +246,153 @@ defmodule Hueworks.Bridges do
     group_ids =
       Repo.all(from(g in Group, where: g.bridge_id == ^bridge.id, select: g.id))
 
-    case Repo.delete(bridge) do
-      {:ok, _deleted_bridge} = result ->
-        Enum.each(light_ids, &HomeAssistantExport.remove_light/1)
-        Enum.each(group_ids, &HomeAssistantExport.remove_group/1)
-        result
+    result =
+      Repo.transaction(fn ->
+        losing_members = groups_losing_members(light_ids)
+        hidden = delete_hidden_duplicates!(light_ids, group_ids)
+
+        case Repo.delete(bridge) do
+          {:ok, deleted_bridge} ->
+            record_surviving_groups!(losing_members, group_ids, hidden)
+            {deleted_bridge, hidden}
+
+          {:error, changeset} ->
+            Repo.rollback(changeset)
+        end
+      end)
+
+    case result do
+      {:ok, {deleted_bridge, {hidden_light_ids, hidden_group_ids}}} ->
+        remove_deleted_entities(light_ids ++ hidden_light_ids, group_ids ++ hidden_group_ids)
+        close_bridge_runtime(bridge)
+        delete_stored_credential_files(bridge)
+        {:ok, deleted_bridge}
 
       {:error, _changeset} = error ->
         error
     end
+  end
+
+  # After a committed delete: unpublish the entities from the Home Assistant export, and
+  # rebuild HomeKit once so it stops publishing them. A rebuild drops every HomeKit session,
+  # so nothing is reloaded when nothing was deleted.
+  defp remove_deleted_entities(light_ids, group_ids) do
+    Enum.each(light_ids, &HomeAssistantExport.remove_light/1)
+    Enum.each(group_ids, &HomeAssistantExport.remove_group/1)
+
+    if light_ids != [] or group_ids != [] do
+      HomeKit.reload()
+    end
+
+    :ok
+  end
+
+  # Hidden duplicates (disabled, no Area) whose canonical link targets a light or group being
+  # deleted go with it, membership rows included. A visible linked row is left for the
+  # foreign key to unlink. Returns the deleted `{light_ids, group_ids}`.
+  defp delete_hidden_duplicates!(light_ids, group_ids) do
+    hidden_light_ids = hidden_duplicate_light_ids(light_ids)
+
+    hidden_group_ids =
+      if group_ids == [] do
+        []
+      else
+        Repo.all(
+          from(g in Group,
+            where:
+              g.canonical_group_id in ^group_ids and g.enabled == false and is_nil(g.area_id),
+            select: g.id
+          )
+        )
+      end
+
+    if hidden_light_ids != [] do
+      Repo.delete_all(from(scl in SceneComponentLight, where: scl.light_id in ^hidden_light_ids))
+      Repo.delete_all(from(gl in GroupLight, where: gl.light_id in ^hidden_light_ids))
+      Repo.delete_all(from(l in Light, where: l.id in ^hidden_light_ids))
+    end
+
+    if hidden_group_ids != [] do
+      Repo.delete_all(from(gl in GroupLight, where: gl.group_id in ^hidden_group_ids))
+      Repo.delete_all(from(g in Group, where: g.id in ^hidden_group_ids))
+    end
+
+    {hidden_light_ids, hidden_group_ids}
+  end
+
+  defp hidden_duplicate_light_ids([]), do: []
+
+  defp hidden_duplicate_light_ids(light_ids) do
+    Repo.all(
+      from(l in Light,
+        where: l.canonical_light_id in ^light_ids and l.enabled == false and is_nil(l.area_id),
+        select: l.id
+      )
+    )
+  end
+
+  # The groups holding a light about to be deleted, its hidden duplicates included: a Home
+  # Assistant group that holds a hidden duplicate of this bridge's lamp loses that member.
+  # Read before the rows go.
+  defp groups_losing_members(light_ids) do
+    case light_ids ++ hidden_duplicate_light_ids(light_ids) do
+      [] ->
+        []
+
+      ids ->
+        Repo.all(
+          from(gl in GroupLight, where: gl.light_id in ^ids, distinct: true, select: gl.group_id)
+        )
+    end
+  end
+
+  # A surviving group that lost a tracked member is recorded again, so it is not used for
+  # dispatch until a reimport resolves it. The deleted groups are not recorded.
+  defp record_surviving_groups!(
+         group_ids,
+         deleted_group_ids,
+         {_hidden_light_ids, hidden_group_ids}
+       ) do
+    (group_ids -- (deleted_group_ids ++ hidden_group_ids))
+    |> GroupCompleteness.record()
+  end
+
+  # A deleted bridge keeps no session: its cached credentials go, its on-demand control
+  # client closes, and the event-stream managers stop its connection.
+  defp close_bridge_runtime(%Bridge{id: bridge_id, type: type}) do
+    Hueworks.Control.BridgeCredentialsCache.invalidate(type, bridge_id)
+    if type == :z2m, do: Hueworks.Control.Z2MClient.stop(bridge_id)
+    DomainEvents.bridge_deleted(bridge_id)
+  end
+
+  # Only files inside HueWorks' own credentials folder are removed; a seeded bridge can
+  # name certificate files kept somewhere else. A file another bridge row still names (two
+  # seed entries sharing one key or CA file) is that bridge's credential and stays. Runs
+  # after the row is deleted; paths are compared expanded, so `..` in a path matches.
+  defp delete_stored_credential_files(%Bridge{} = bridge) do
+    root = String.trim_trailing(Credentials.root_path(), "/") <> "/"
+    in_use = credential_paths_in_use()
+
+    bridge
+    |> credential_paths()
+    |> Enum.filter(&(&1 |> Path.expand() |> String.starts_with?(root)))
+    |> Enum.reject(&MapSet.member?(in_use, Path.expand(&1)))
+    |> Credentials.delete_paths()
+  end
+
+  defp credential_paths(%Bridge{} = bridge) do
+    credentials = Bridge.credentials_struct(bridge)
+
+    [:cert_path, :key_path, :cacert_path]
+    |> Enum.map(&Map.get(credentials, &1))
+    |> Enum.filter(&is_binary/1)
+  end
+
+  defp credential_paths_in_use do
+    Bridge
+    |> Repo.all()
+    |> Enum.flat_map(&credential_paths/1)
+    |> MapSet.new(&Path.expand/1)
   end
 
   defp imports_query(bridge_id, opts) do
@@ -269,7 +417,7 @@ defmodule Hueworks.Bridges do
   end
 
   defp order_by_latest(query) do
-    from(bi in query, order_by: [desc: bi.imported_at, desc: bi.id])
+    from(bi in query, order_by: [desc: bi.id])
   end
 
   defp maybe_limit(query, nil), do: query

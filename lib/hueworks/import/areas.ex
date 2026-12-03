@@ -3,9 +3,10 @@ defmodule Hueworks.Import.Areas do
 
   import Ecto.Query, only: [from: 2]
 
+  alias Hueworks.Areas
   alias Hueworks.Import.Normalize
   alias Hueworks.Repo
-  alias Hueworks.Schemas.Area
+  alias Hueworks.Schemas.{Area, Name}
   alias Hueworks.Util
 
   def upsert(area, plan) do
@@ -25,12 +26,13 @@ defmodule Hueworks.Import.Areas do
       _ ->
         name = Normalize.fetch(area, :name) || "Area"
         normalized_name = Normalize.normalize_area_name(name)
+        stored_name = stored_area_name(name)
 
-        case Repo.one(from(r in Area, where: fragment("lower(?)", r.name) == ^normalized_name)) do
+        case existing_area(normalized_name, stored_name) do
           nil ->
             %Area{}
             |> Area.changeset(%{
-              name: name,
+              name: stored_name,
               metadata: %{"normalized_name" => normalized_name}
             })
             |> Repo.insert!()
@@ -40,6 +42,28 @@ defmodule Hueworks.Import.Areas do
             area.id
         end
     end
+  end
+
+  # The name the Area changeset would store, cut to the length it accepts, so a long room
+  # name from a bridge imports instead of failing the Area name check.
+  defp stored_area_name(name) when is_binary(name),
+    do: name |> String.trim() |> String.slice(0, Name.max_length()) |> String.trim()
+
+  defp stored_area_name(name), do: name
+
+  # Area names may already repeat; the lowest-ID match is the one ReviewPlan offers too. An
+  # Area with exactly the name the new one would be stored under is reused as well (SQLite's
+  # `lower/1` folds only ASCII), and so is an Area that shows that name (its `display_name`),
+  # since Area names are unique by the name people see; so the create never trips the Area
+  # name check.
+  defp existing_area(normalized_name, stored_name) do
+    from(r in Area,
+      where: fragment("lower(?)", r.name) == ^normalized_name,
+      order_by: [asc: r.id],
+      limit: 1
+    )
+    |> Repo.one()
+    |> Kernel.||(Areas.get_area_by_name(stored_name))
   end
 
   def target_id_for(entry, area_map, plan_map) do

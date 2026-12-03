@@ -5,6 +5,7 @@ defmodule Hueworks.HomeAssistant.Export.Lifecycle do
   alias Hueworks.HomeAssistant.Export.Lifecycle.SyncDispatch
 
   defdelegate configure(state, config, client_id, publish_fun), to: ConfigTransition
+  defdelegate drop_connection(state), to: ConfigTransition
   defdelegate handle_cast(message, state, publish_fun), to: SyncDispatch
 
   defdelegate handle_connected(connection_client_id, state, client_id, publish_fun),

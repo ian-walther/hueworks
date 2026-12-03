@@ -29,7 +29,7 @@ defmodule Hueworks.Subscription.Z2MRefreshIntegrationTest do
 
     on_exit(fn ->
       if pid = registered(Tortoise.Connection, client_id),
-        do: DynamicSupervisor.terminate_child(Tortoise.Supervisor, pid)
+        do: DynamicSupervisor.terminate_child(Hueworks.Mqtt.ConnectionSupervisor, pid)
     end)
 
     assert {:ok, first} = Connection.start_link(bridge)
@@ -62,7 +62,7 @@ defmodule Hueworks.Subscription.Z2MRefreshIntegrationTest do
     id = light.id
     assert_receive {:control_state, :light, ^id, %{power: :on, brightness: 100}}, 1_000
     assert %{brightness: 100} = State.get(:light, light.id)
-    :ok = DynamicSupervisor.terminate_child(Tortoise.Supervisor, replacement)
+    :ok = DynamicSupervisor.terminate_child(Hueworks.Mqtt.ConnectionSupervisor, replacement)
   end
 
   defp registered(module, id), do: GenServer.whereis(Tortoise.Registry.via_name(module, id))

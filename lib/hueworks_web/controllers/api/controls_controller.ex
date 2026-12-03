@@ -2,10 +2,10 @@ defmodule HueworksWeb.Api.ControlsController do
   use Phoenix.Controller
 
   alias Hueworks.Api
-  alias HueworksWeb.Api.Response
+  alias HueworksWeb.Api.{Id, Response}
 
   def activate_scene(conn, %{"id" => id}) do
-    with {:ok, scene_id} <- parse_id(id),
+    with {:ok, scene_id} <- Id.parse(id),
          {:ok, result} <- Api.activate_scene(scene_id) do
       Response.ok(conn, result)
     else
@@ -14,7 +14,7 @@ defmodule HueworksWeb.Api.ControlsController do
   end
 
   def deactivate_area_scene(conn, %{"id" => id}) do
-    with {:ok, area_id} <- parse_id(id),
+    with {:ok, area_id} <- Id.parse(id),
          {:ok, result} <- Api.deactivate_area_scene(area_id) do
       Response.ok(conn, result)
     else
@@ -38,7 +38,7 @@ defmodule HueworksWeb.Api.ControlsController do
   end
 
   defp control_entity(conn, kind, id, params) do
-    with {:ok, entity_id} <- parse_id(id),
+    with {:ok, entity_id} <- Id.parse(id),
          {:ok, result} <- Api.control_entity(kind, entity_id, Map.drop(params, ["id"])) do
       Response.ok(conn, result)
     else
@@ -82,12 +82,5 @@ defmodule HueworksWeb.Api.ControlsController do
 
   defp control_error(conn, _error, _label) do
     Response.error(conn, 503, "control_unavailable", "The control runtime is unavailable.")
-  end
-
-  defp parse_id(id) when is_binary(id) do
-    case Integer.parse(id) do
-      {value, ""} when value > 0 -> {:ok, value}
-      _ -> {:error, :invalid_id}
-    end
   end
 end

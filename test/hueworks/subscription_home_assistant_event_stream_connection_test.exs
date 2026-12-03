@@ -369,7 +369,7 @@ defmodule Hueworks.Subscription.HomeAssistantEventStream.ConnectionTest do
     assert State.get(:light, second.id) == nil
   end
 
-  test "state_changed group events fan out state to member lights" do
+  test "a state_changed group event is stored on the group and leaves member lights untouched" do
     area = Repo.insert!(%Area{name: "Living"})
 
     bridge =
@@ -445,11 +445,11 @@ defmodule Hueworks.Subscription.HomeAssistantEventStream.ConnectionTest do
     assert {:ok, ^state} = Connection.handle_frame({:text, Jason.encode!(payload)}, state)
 
     assert State.get(:group, group.id) == %{power: :on, brightness: 50, kelvin: 2500}
-    assert State.get(:light, light_a.id) == %{power: :on, brightness: 50, kelvin: 2500}
-    assert State.get(:light, light_b.id) == %{power: :on, brightness: 50, kelvin: 2500}
+    assert State.get(:light, light_a.id) == nil
+    assert State.get(:light, light_b.id) == nil
   end
 
-  test "state_changed group events preserve explicit member power state during fan-out" do
+  test "a state_changed group event leaves members' observed state as it was" do
     area = Repo.insert!(%Area{name: "Office"})
 
     bridge =
@@ -552,9 +552,9 @@ defmodule Hueworks.Subscription.HomeAssistantEventStream.ConnectionTest do
 
     assert {:ok, ^state} = Connection.handle_frame({:text, Jason.encode!(payload)}, state)
 
-    assert State.get(:light, desired_off.id).power == :off
-    assert State.get(:light, physically_off.id).power == :off
-    assert State.get(:light, desired_on.id).power == :on
+    assert State.get(:light, desired_off.id) == %{power: :on}
+    assert State.get(:light, physically_off.id) == %{power: :off}
+    assert State.get(:light, desired_on.id) == %{power: :off}
     assert State.get(:group, group.id) == %{power: :on, brightness: 50, kelvin: 2500}
   end
 

@@ -3,7 +3,7 @@ defmodule Hueworks.Picos.Sync.Persistence do
 
   import Ecto.Query, only: [from: 2]
 
-  alias Hueworks.Picos.Devices
+  alias Hueworks.Picos.{Config, Devices}
   alias Hueworks.Picos.Sync.Snapshot
   alias Hueworks.Repo
   alias Hueworks.Schemas.{Bridge, PicoButton, PicoDevice}
@@ -57,9 +57,12 @@ defmodule Hueworks.Picos.Sync.Persistence do
     hardware_profile = Snapshot.hardware_profile(buttons)
     name = Map.get(sample, :device_name) || Map.get(sample, "device_name") || "Pico"
 
+    # A configured Pico keeps its Area (nil included), as the Pico page requires; its
+    # detection is still refreshed below, so "reset to auto" means the detected Area.
     area_id =
       cond do
         existing && Devices.area_override?(existing) -> existing.area_id
+        existing && Config.configured?(existing) -> existing.area_id
         true -> detected_area_id
       end
 

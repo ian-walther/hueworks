@@ -560,7 +560,7 @@ defmodule HueworksWeb.BridgeLive do
             import_complete: false
           })
 
-        case Repo.insert(changeset) do
+        case insert_bridge(socket, changeset, credentials) do
           {:ok, bridge} ->
             destination =
               if bridge.type == :ha do
@@ -571,15 +571,39 @@ defmodule HueworksWeb.BridgeLive do
 
             {:noreply, push_navigate(socket, to: destination)}
 
-          {:error, changeset} ->
+          {:error, %Ecto.Changeset{} = changeset} ->
             {:noreply,
              assign(socket,
                test_status: :error,
                test_error: Util.format_changeset_error(changeset)
              )}
+
+          {:error, message} when is_binary(message) ->
+            {:noreply, assign(socket, test_status: :error, test_error: message)}
         end
     end
   end
+
+  # A Caseta bridge's staged credential files are moved into the permanent directory only
+  # after its row is inserted, inside the same transaction: a rejected insert leaves the
+  # permanent directory as it was and the staged files in place for a retry, and a failed
+  # move rolls the insert back.
+  defp insert_bridge(
+         %{assigns: %{type: "caseta", caseta_staged_paths: staged}},
+         %Ecto.Changeset{} = changeset,
+         credentials
+       ) do
+    Repo.transaction(fn ->
+      with {:ok, bridge} <- Repo.insert(changeset),
+           :ok <- move_caseta_uploads(staged, credentials) do
+        bridge
+      else
+        {:error, reason} -> Repo.rollback(reason)
+      end
+    end)
+  end
+
+  defp insert_bridge(_socket, changeset, _credentials), do: Repo.insert(changeset)
 
   defp save_paired_hue(socket, pairing) do
     changeset =
@@ -1063,34 +1087,64 @@ defmodule HueworksWeb.BridgeLive do
 
   defp stage_caseta_uploads(socket), do: restage_caseta_uploads(socket)
 
+  @caseta_upload_labels [caseta_cert: "cert", caseta_key: "key", caseta_cacert: "cacert"]
+
+  # Stages only the uploads that have new entries. Each one replaces (and deletes) the staged
+  # file it stands for; a staged file with no new upload is kept, so correcting one file
+  # after a failed Test does not need the other two uploaded again.
   defp restage_caseta_uploads(socket) do
     host_prefix = Util.host_prefix(socket.assigns.host)
     dir = Credentials.caseta_staging_dir()
     File.mkdir_p!(dir)
     Credentials.prune_stale_caseta_staging_files()
-    clear_caseta_staged_paths(socket)
     stamp = System.unique_integer([:positive])
+    kept = kept_caseta_staged_paths(socket)
 
     with :ok <- validate_uploads_complete(socket),
-         {:ok, cert_path} <-
-           stage_upload(socket, :caseta_cert, dir, "#{host_prefix}_cert_#{stamp}"),
-         {:ok, key_path} <- stage_upload(socket, :caseta_key, dir, "#{host_prefix}_key_#{stamp}"),
-         {:ok, cacert_path} <-
-           stage_upload(socket, :caseta_cacert, dir, "#{host_prefix}_cacert_#{stamp}") do
-      {:ok, socket, %{caseta_cert: cert_path, caseta_key: key_path, caseta_cacert: cacert_path}}
-    else
-      {:error, reason} -> {:error, reason}
+         :ok <- validate_caseta_files_present(socket, kept) do
+      Enum.reduce_while(@caseta_upload_labels, {:ok, socket, kept}, fn {key, label},
+                                                                       {:ok, socket, staged} ->
+        if upload_entries?(socket, key) do
+          case stage_upload(socket, key, dir, "#{host_prefix}_#{label}_#{stamp}") do
+            {:ok, path} ->
+              staged |> Map.get(key) |> Credentials.delete_paths()
+              {:cont, {:ok, socket, Map.put(staged, key, path)}}
+
+            {:error, reason} ->
+              {:halt, {:error, reason}}
+          end
+        else
+          {:cont, {:ok, socket, staged}}
+        end
+      end)
     end
   end
 
+  defp kept_caseta_staged_paths(socket) do
+    socket.assigns
+    |> Map.get(:caseta_staged_paths, %{})
+    |> Map.filter(fn {_key, path} -> is_binary(path) and File.regular?(path) end)
+  end
+
+  defp validate_caseta_files_present(socket, kept) do
+    if Enum.all?(@caseta_upload_labels, fn {key, _label} ->
+         upload_entries?(socket, key) or Map.has_key?(kept, key)
+       end) do
+      :ok
+    else
+      {:error, "Missing required files for Caseta uploads."}
+    end
+  end
+
+  defp upload_entries?(socket, key) do
+    socket.assigns.uploads
+    |> Map.fetch!(key)
+    |> Map.get(:entries)
+    |> Kernel.!=([])
+  end
+
   defp caseta_upload_entries?(socket) do
-    [:caseta_cert, :caseta_key, :caseta_cacert]
-    |> Enum.any?(fn key ->
-      socket.assigns.uploads
-      |> Map.fetch!(key)
-      |> Map.get(:entries)
-      |> Kernel.!=([])
-    end)
+    Enum.any?(@caseta_upload_labels, fn {key, _label} -> upload_entries?(socket, key) end)
   end
 
   defp stage_upload(socket, upload_name, dir, base) do
@@ -1137,8 +1191,8 @@ defmodule HueworksWeb.BridgeLive do
     %{"token" => token}
   end
 
-  defp build_credentials(%{assigns: %{type: "caseta", caseta_staged_paths: staged, host: host}}) do
-    save_caseta_uploads(host, staged)
+  defp build_credentials(%{assigns: %{type: "caseta", host: host}}) do
+    caseta_credential_paths(host)
   end
 
   defp build_credentials(%{assigns: %{type: "z2m"}} = socket) do
@@ -1152,28 +1206,48 @@ defmodule HueworksWeb.BridgeLive do
 
   defp build_credentials(_socket), do: %{}
 
-  defp save_caseta_uploads(host, staged) do
+  defp caseta_credential_paths(host) do
     host_prefix = Util.host_prefix(host)
     dir = Credentials.caseta_dir()
-    File.mkdir_p!(dir)
 
     %{
-      "cert_path" => move_upload(staged.caseta_cert, Path.join(dir, "#{host_prefix}_cert.crt")),
-      "key_path" => move_upload(staged.caseta_key, Path.join(dir, "#{host_prefix}_key.key")),
-      "cacert_path" =>
-        move_upload(staged.caseta_cacert, Path.join(dir, "#{host_prefix}_cacert.crt"))
+      "cert_path" => Path.join(dir, "#{host_prefix}_cert.crt"),
+      "key_path" => Path.join(dir, "#{host_prefix}_key.key"),
+      "cacert_path" => Path.join(dir, "#{host_prefix}_cacert.crt")
     }
   end
 
-  defp move_upload(source, dest) do
-    case File.rename(source, dest) do
-      :ok ->
-        dest
+  defp move_caseta_uploads(staged, credentials) do
+    moves = [
+      {staged.caseta_cert, credentials["cert_path"]},
+      {staged.caseta_key, credentials["key_path"]},
+      {staged.caseta_cacert, credentials["cacert_path"]}
+    ]
 
-      {:error, _reason} ->
-        File.cp!(source, dest)
-        File.rm(source)
-        dest
+    File.mkdir_p!(Credentials.caseta_dir())
+
+    moves
+    |> Enum.reduce_while([], fn {source, dest}, moved ->
+      case move_upload(source, dest) do
+        :ok -> {:cont, [{source, dest} | moved]}
+        {:error, _reason} -> {:halt, {:error, moved}}
+      end
+    end)
+    |> case do
+      {:error, moved} ->
+        Enum.each(moved, fn {source, dest} -> move_upload(dest, source) end)
+        {:error, "Could not store the Caseta credential files. Try again."}
+
+      _moved ->
+        :ok
+    end
+  end
+
+  defp move_upload(source, dest) do
+    with {:error, _reason} <- File.rename(source, dest),
+         :ok <- File.cp(source, dest) do
+      File.rm(source)
+      :ok
     end
   end
 

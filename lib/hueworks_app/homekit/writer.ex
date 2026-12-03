@@ -25,7 +25,7 @@ defmodule Hueworks.HomeKit.Writer do
 
   alias Hueworks.ActiveScenes
   alias Hueworks.Color
-  alias Hueworks.Control.{DesiredState, ManualBaseline, State, TransitionPolicy}
+  alias Hueworks.Control.{DesiredState, State, TransitionPolicy}
   alias Hueworks.DebugLogging
   alias Hueworks.HomeKit.{ValueCache, ValueStore}
   alias Hueworks.Lights.ManualControl
@@ -291,7 +291,7 @@ defmodule Hueworks.HomeKit.Writer do
 
     case result do
       {:ok, _} ->
-        :ok
+        release_scene_owned_levels(entry)
 
       {:error, reason} ->
         Logger.warning("HomeKit #{kind} write failed: #{inspect(reason)}")
@@ -299,6 +299,19 @@ defmodule Hueworks.HomeKit.Writer do
     end
 
     result
+  end
+
+  # With a scene active an accepted write that carried levels applied only its power-on,
+  # at the scene's levels. The acknowledged levels give way to them, as on failure.
+  defp release_scene_owned_levels(%{key: {kind, id}, attrs: attrs} = entry) do
+    levels = Map.take(entry.generations, [:brightness, :hue, :saturation, :color_temperature])
+
+    if levels != %{} and attrs[:on] != false and attrs[:brightness] != 0 and
+         ManualControl.scene_owned?(entry.target.light_ids) do
+      ValueCache.invalidate(kind, id, levels)
+    end
+
+    :ok
   end
 
   defp apply_attrs(%{area_id: area_id, light_ids: light_ids} = target, attrs, submitted_at_ms) do
@@ -313,35 +326,40 @@ defmodule Hueworks.HomeKit.Writer do
       attrs[:on] == true and levels == %{} ->
         ManualControl.apply_power_action(area_id, light_ids, :on, trace: trace)
 
+      # Each light is judged on its own: one that is on takes the levels, one that is off
+      # comes on at the manual baseline overridden by them. With a scene active the levels
+      # were refused when accepted unless the scene became active since, and the shared
+      # rule applies only the power-on.
       attrs[:on] == true ->
-        if ActiveScenes.get_for_area(area_id) do
-          # The active scene owns levels and color. They were refused when accepted unless
-          # the scene became active since; either way only power applies.
-          ManualControl.apply_power_action(area_id, light_ids, :on, trace: trace)
-        else
-          ManualControl.apply_updates(
-            area_id,
-            light_ids,
-            power_on_desired(levels),
-            level_opts(trace)
-          )
-        end
+        ManualControl.apply_updates(
+          area_id,
+          light_ids,
+          Map.put(levels, :power, :on),
+          level_opts(trace)
+        )
 
+      # A Brightness with no On is also a power request. With no scene active the shared
+      # rule treats it the same with or without `power: :on`; with one, the on makes it a
+      # power-on through the scene for a target with a light that is not on, and a target
+      # whose lights are all on is refused. Color writes with no On stay level-only.
       levels != %{} ->
-        ManualControl.apply_updates(area_id, light_ids, levels, level_opts(trace))
+        ManualControl.apply_updates(
+          area_id,
+          light_ids,
+          brightness_power_request(attrs, levels),
+          level_opts(trace)
+        )
 
       true ->
         {:ok, :noop}
     end
   end
 
-  # Power on at the manual baseline, overridden by whatever HomeKit asked for. A color
-  # write replaces the baseline temperature rather than sitting beside it.
-  defp power_on_desired(levels) do
-    base = ManualBaseline.power_on_state()
-    base = if Map.has_key?(levels, :x), do: Map.delete(base, :kelvin), else: base
-    Map.merge(base, levels)
-  end
+  defp brightness_power_request(attrs, levels)
+       when map_size(attrs) == 1 and is_map_key(attrs, :brightness),
+       do: Map.put(levels, :power, :on)
+
+  defp brightness_power_request(_attrs, levels), do: levels
 
   # HomeKit levels mapped onto HueWorks desired-state attributes: brightness as is, mireds
   # to kelvin clamped to the entity's effective range, and hue/saturation to xy. When only

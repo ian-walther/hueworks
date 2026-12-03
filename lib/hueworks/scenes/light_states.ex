@@ -7,7 +7,17 @@ defmodule Hueworks.Scenes.LightStates do
   alias Hueworks.Circadian
   alias Hueworks.Circadian.Config, as: CircadianConfig
   alias Hueworks.Repo
-  alias Hueworks.Schemas.{LightState, Area, Scene, SceneComponent}
+  alias Hueworks.Scenes.Components
+
+  alias Hueworks.Schemas.{
+    Area,
+    Light,
+    LightState,
+    Name,
+    Scene,
+    SceneComponent,
+    SceneComponentLight
+  }
 
   def list_manual do
     Repo.all(
@@ -106,6 +116,7 @@ defmodule Hueworks.Scenes.LightStates do
           state
           |> LightState.changeset(merged_attrs)
           |> validate_event_order(state)
+          |> validate_color_targets(state)
           |> Repo.update()
 
         _ ->
@@ -122,7 +133,7 @@ defmodule Hueworks.Scenes.LightStates do
       %LightState{type: type} = state when type in [:manual, :circadian] ->
         %LightState{}
         |> LightState.changeset(%{
-          name: "#{state.name} Copy",
+          name: Name.free_copy_name(state.name, &name_taken?/1),
           type: state.type,
           config: LightState.persisted_config(state)
         })
@@ -132,6 +143,9 @@ defmodule Hueworks.Scenes.LightStates do
         {:error, :invalid_type}
     end
   end
+
+  # Light state names are unique across the install.
+  defp name_taken?(name), do: Repo.exists?(from(ls in LightState, where: ls.name == ^name))
 
   def delete(id) when is_integer(id) do
     case Repo.get(LightState, id) do
@@ -192,6 +206,66 @@ defmodule Hueworks.Scenes.LightStates do
       changeset
     end
   end
+
+  # The scene save refuses a manual color state on a light without color
+  # (`Components.color_targets_allowed?/2`); switching a used state to color must not reach
+  # that combination through this door.
+  # Refuses a save that switches a used state to color over lights without color. A state
+  # that was already a manual color state saves a rename or a level change: refusing those
+  # would lock a state that came to be used so before this check, or whose lights lost color
+  # support at a reimport, until every such scene is changed.
+  defp validate_color_targets(%Ecto.Changeset{valid?: false} = changeset, _stored), do: changeset
+
+  defp validate_color_targets(changeset, %LightState{type: :manual} = stored) do
+    if LightState.manual_mode(stored.config) == :color,
+      do: changeset,
+      else: check_color_targets(changeset)
+  end
+
+  defp validate_color_targets(changeset, _stored), do: check_color_targets(changeset)
+
+  defp check_color_targets(changeset) do
+    state = Ecto.Changeset.apply_changes(changeset)
+
+    case scenes_refusing_color_targets(state) do
+      [] ->
+        changeset
+
+      names ->
+        Ecto.Changeset.add_error(
+          changeset,
+          :config,
+          "is a color state, and these scenes use it on lights without color: " <>
+            Enum.join(names, ", ")
+        )
+    end
+  end
+
+  defp scenes_refusing_color_targets(%LightState{type: :manual, id: id, config: config})
+       when is_integer(id) do
+    from(sc in SceneComponent,
+      join: s in Scene,
+      on: s.id == sc.scene_id,
+      join: scl in SceneComponentLight,
+      on: scl.scene_component_id == sc.id,
+      join: l in Light,
+      on: l.id == scl.light_id and l.area_id == s.area_id,
+      where: sc.light_state_id == ^id,
+      select: {sc.id, s, l.id}
+    )
+    |> Repo.all()
+    |> Enum.group_by(fn {component_id, scene, _light_id} -> {component_id, scene} end, fn
+      {_component_id, _scene, light_id} -> light_id
+    end)
+    |> Enum.reject(fn {_component, light_ids} ->
+      Components.color_targets_allowed?(config, light_ids)
+    end)
+    |> Enum.map(fn {{_component_id, scene}, _light_ids} -> Hueworks.Util.display_name(scene) end)
+    |> Enum.uniq()
+    |> Enum.sort()
+  end
+
+  defp scenes_refusing_color_targets(_state), do: []
 
   defp introduces_event_order_conflict?(state, previous) do
     solar_config = AppSettings.solar_config()

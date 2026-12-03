@@ -21,8 +21,13 @@ defmodule Hueworks.Release do
     for repo <- configured_repos do
       {:ok, _, _} =
         migrator.with_repo(repo, fn repo ->
-          maybe_backup_pending_migrations(repo, migrator, maintenance, opts)
-          migrator.run(repo, :up, all: true)
+          prune = maybe_backup_pending_migrations(repo, migrator, maintenance, opts)
+          result = migrator.run(repo, :up, all: true)
+          # Only after the run returns: a crash leaves the marker, so the restart reuses the
+          # snapshot this run took, and a crash loop must not prune it either.
+          _ = File.rm(Hueworks.DatabaseMaintenance.migration_marker_path(database_path(repo)))
+          maybe_prune(maintenance, prune)
+          result
         end)
     end
 
@@ -104,30 +109,87 @@ defmodule Hueworks.Release do
     Application.fetch_env!(@app, :ecto_repos)
   end
 
+  # Returns what to prune once the migrations succeed, or nil when nothing was pending.
   defp maybe_backup_pending_migrations(repo, migrator, maintenance, opts) do
-    pending? =
-      Enum.any?(migrator.migrations(repo), fn {status, _version, _name} -> status == :down end)
-
+    migrations = migrator.migrations(repo)
+    pending? = Enum.any?(migrations, fn {status, _version, _name} -> status == :down end)
     db_path = database_path(repo)
 
     if pending? and File.regular?(db_path) do
-      timestamp = Keyword.get_lazy(opts, :timestamp, &timestamp/0)
       dir = Keyword.get(opts, :backup_dir, backup_dir(db_path))
       retention = Keyword.get(opts, :retention, backup_retention())
-      path = backup_path(db_path, @pre_migration_prefix, timestamp, dir)
+      marker = Hueworks.DatabaseMaintenance.migration_marker_path(db_path)
+      version = applied_version(migrations)
 
-      case maintenance.backup(db_path, backup_path: path) do
-        {:ok, backup_path} ->
-          Logger.info("Created pre-migration database backup at #{backup_path}")
-
-          maybe_warn_prune_failure(
-            maintenance.prune_backups(dir, @pre_migration_prefix, retention)
+      case snapshot_of_failed_run(maintenance, marker, version) do
+        {:ok, existing} ->
+          Logger.info(
+            "Reusing pre-migration database backup at #{existing}, taken by a migration run of this database that did not finish, at schema version #{inspect(version)}"
           )
 
-        {:error, reason} ->
-          raise "pre-migration backup failed; migrations were not run: #{inspect(reason)}"
+        :none ->
+          timestamp = Keyword.get_lazy(opts, :timestamp, &timestamp/0)
+          path = backup_path(db_path, @pre_migration_prefix, timestamp, dir)
+
+          case maintenance.backup(db_path, backup_path: path) do
+            {:ok, backup_path} ->
+              Logger.info("Created pre-migration database backup at #{backup_path}")
+              write_marker(marker, backup_path, version)
+
+            {:error, reason} ->
+              raise "pre-migration backup failed; migrations were not run: #{inspect(reason)}"
+          end
       end
+
+      {dir, retention}
     end
+  end
+
+  defp applied_version(migrations) do
+    migrations
+    |> Enum.flat_map(fn
+      {:up, version, _name} -> [version]
+      _migration -> []
+    end)
+    |> Enum.max(fn -> nil end)
+  end
+
+  # A restart after a failed run of this database reuses the snapshot that run took, named
+  # by the marker the run left beside the database, so a crash loop takes one snapshot per
+  # failed schema version, not one per start: once a migration of the failed run has
+  # committed, the version moves and the half-migrated database is snapshotted once more.
+  # The snapshot is reused only while it exists and passes the integrity check; every other
+  # upgrade (another database in the same directory, an upgrade after a successful one)
+  # takes a fresh snapshot.
+  defp snapshot_of_failed_run(maintenance, marker, version) do
+    with {:ok, contents} <- File.read(marker),
+         {:ok, %{"snapshot" => path, "version" => ^version}} when is_binary(path) <-
+           Jason.decode(contents),
+         true <- File.regular?(path),
+         :ok <- maintenance.check_integrity(path) do
+      {:ok, path}
+    else
+      _no_sound_snapshot -> :none
+    end
+  end
+
+  # Written before the migrator runs, so it survives a crash; deleted when the run returns.
+  defp write_marker(marker, snapshot_path, version) do
+    case File.write(marker, Jason.encode!(%{"snapshot" => snapshot_path, "version" => version})) do
+      :ok ->
+        :ok
+
+      {:error, reason} ->
+        Logger.warning(
+          "Could not record the pre-migration snapshot at #{marker}: #{inspect(reason)}; a restart will take a new snapshot"
+        )
+    end
+  end
+
+  defp maybe_prune(_maintenance, nil), do: :ok
+
+  defp maybe_prune(maintenance, {dir, retention}) do
+    maybe_warn_prune_failure(maintenance.prune_backups(dir, @pre_migration_prefix, retention))
   end
 
   defp maybe_warn_prune_failure(:ok), do: :ok

@@ -7,7 +7,8 @@ defmodule Hueworks.Scenes.Active do
   alias Hueworks.Control.DesiredState
   alias Hueworks.Repo
   alias Hueworks.Scenes
-  alias Hueworks.Schemas.{ActiveScene, Scene, SceneComponent, SceneComponentLight}
+  alias Hueworks.Scenes.PowerPolicy
+  alias Hueworks.Schemas.{ActiveScene, Light, Scene, SceneComponent, SceneComponentLight}
 
   def refresh_scene(scene_id) when is_integer(scene_id) do
     scene_id
@@ -20,8 +21,12 @@ defmodule Hueworks.Scenes.Active do
         scene.area_id
         |> ActiveScenes.get_for_area()
         |> case do
+          # A save applies the policy the scene now holds. Manual retention comes only from
+          # the active scene's stored `power_overrides`, which the apply merges either way; a
+          # desired off the scene wrote itself, or one left from the previous scene, is not a
+          # manual off.
           %{scene_id: ^scene_id} = active_scene ->
-            Scenes.apply_active_scene(scene, active_scene, preserve_power_latches: true)
+            Scenes.apply_active_scene(scene, active_scene, preserve_power_latches: false)
 
           _ ->
             {:ok, %{}, %{}}
@@ -59,12 +64,9 @@ defmodule Hueworks.Scenes.Active do
   def follow_presence_light_ids(scene_id, presence_input_id)
       when is_integer(scene_id) and is_integer(presence_input_id) do
     Repo.all(
-      from(scl in SceneComponentLight,
-        join: sc in SceneComponent,
-        on: sc.id == scl.scene_component_id,
+      from([scl] in applied_scene_lights(scene_id),
         where:
-          sc.scene_id == ^scene_id and scl.default_power == :follow_presence and
-            scl.presence_input_id == ^presence_input_id,
+          scl.default_power == :follow_presence and scl.presence_input_id == ^presence_input_id,
         select: scl.light_id
       )
     )
@@ -132,7 +134,14 @@ defmodule Hueworks.Scenes.Active do
         {:ok, active_scene, %{}}
 
       power when power in [:on, :off] ->
-        power_overrides = Map.new(light_ids, &{&1, power})
+        # Only a light the scene applies to under an overridable policy keeps a manual
+        # power command; a refused one (Force On/Off) or one for a light the scene does not
+        # cover leaves nothing behind. The persist runs even when nothing is left, so a
+        # failing store still refuses the command.
+        power_overrides =
+          active_scene.scene_id
+          |> overridable_light_ids(light_ids)
+          |> Map.new(&{&1, power})
 
         persist_fun =
           Keyword.get(opts, :power_override_persist_fun, &ActiveScenes.merge_power_overrides/2)
@@ -168,14 +177,38 @@ defmodule Hueworks.Scenes.Active do
     end)
   end
 
-  defp scene_light_ids(scene_id) do
-    Repo.all(
-      from(scl in SceneComponentLight,
-        join: sc in SceneComponent,
-        on: sc.id == scl.scene_component_id,
-        where: sc.scene_id == ^scene_id,
-        select: scl.light_id
-      )
+  @doc """
+  The lights an active scene covers: those with a `scene_component_lights` row in the
+  scene that the scene applies to (in its Area, enabled, not a linked duplicate). A light
+  with a row the scene does not apply to is not covered.
+  """
+  def scene_light_ids(scene_id) do
+    Repo.all(from([scl] in applied_scene_lights(scene_id), select: scl.light_id))
+  end
+
+  defp overridable_light_ids(scene_id, light_ids) do
+    from([scl] in applied_scene_lights(scene_id),
+      where: scl.light_id in ^light_ids,
+      select: {scl.light_id, scl.default_power}
+    )
+    |> Repo.all()
+    |> Enum.filter(fn {_light_id, policy} -> PowerPolicy.overridable?(policy) end)
+    |> Enum.map(fn {light_id, _policy} -> light_id end)
+    |> Enum.uniq()
+  end
+
+  # A scene's component lights that it applies to: the same lights
+  # `Scenes.Membership.applies?/2` keeps. The first binding is the component light.
+  defp applied_scene_lights(scene_id) do
+    from(scl in SceneComponentLight,
+      join: sc in SceneComponent,
+      on: sc.id == scl.scene_component_id,
+      join: s in Scene,
+      on: s.id == sc.scene_id,
+      join: l in Light,
+      on: l.id == scl.light_id,
+      where: sc.scene_id == ^scene_id,
+      where: l.area_id == s.area_id and l.enabled == true and is_nil(l.canonical_light_id)
     )
   end
 

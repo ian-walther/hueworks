@@ -172,7 +172,9 @@ defmodule Hueworks.Control.ExecutorQueueTest do
 
     assert_receive {:dispatched, 1}
 
-    Agent.update(now_agent, fn _ -> 1_400 end)
+    # Still inside the bridge's 200 ms pacing interval, so only the forced tick can send
+    # the second action: the executor's own tick, whenever it runs, has to leave it queued.
+    Agent.update(now_agent, fn _ -> 1_100 end)
 
     assert %{had_work: true, has_pending: false} =
              Executor.tick(:executor_tick_status, force: true)
@@ -356,8 +358,15 @@ defmodule Hueworks.Control.ExecutorQueueTest do
         id: :executor_result_results
       )
 
+    # The executor's own tick may send the second action before the forced tick does, and
+    # the forced tick then sends it again: a bridge that answered "busy" keeps saying so.
+    busy = {:error, {:hue_busy, [%{"type" => 901}]}}
+
     dispatch_fun = fn _action ->
-      Agent.get_and_update(results, fn [result | rest] -> {result, rest} end)
+      Agent.get_and_update(results, fn
+        [result | rest] -> {result, rest}
+        [] -> {busy, []}
+      end)
     end
 
     {:ok, now_agent} = start_supervised({Agent, fn -> 1_000 end}, id: :executor_result_now)
@@ -397,5 +406,36 @@ defmodule Hueworks.Control.ExecutorQueueTest do
 
     Executor.tick(:executor_results, force: true)
     assert Executor.stats(:executor_results).queues == %{10 => 1}
+  end
+
+  test "a command for a disabled bridge is dropped without retries" do
+    dispatch_fun = fn _action -> {:error, :bridge_disabled} end
+
+    {:ok, now_agent} = start_supervised({Agent, fn -> 1_000 end}, id: :executor_disabled_now)
+    now_fn = fn :millisecond -> Agent.get(now_agent, & &1) end
+
+    {:ok, _pid} =
+      start_supervised(
+        {Executor,
+         name: :executor_disabled,
+         dispatch_fun: dispatch_fun,
+         now_fn: now_fn,
+         bridge_rate_fun: fn _ -> 10 end}
+      )
+
+    log =
+      capture_log(fn ->
+        assert :ok ==
+                 Executor.enqueue(
+                   [%{type: :light, id: 1, bridge_id: 10, desired: %{brightness: 40}}],
+                   server: :executor_disabled,
+                   mode: :append
+                 )
+
+        Executor.tick(:executor_disabled, force: true)
+      end)
+
+    assert log =~ "executor_dispatch_rejected"
+    assert Executor.stats(:executor_disabled).queues == %{10 => 0}
   end
 end

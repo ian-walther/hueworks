@@ -65,59 +65,16 @@
         </div>
       </div>
       <div class="hw-list">
-        <%= for group <- Filters.filter_entities(@groups, @group_filter, @group_area_filter, @show_disabled_groups) do %>
-          <article class="hw-card hw-entity-card" id={"group-#{group.id}"}>
-            <div class="hw-entity-card-header">
-              <div>
-                <div class="hw-title-row">
-                  <h3><%= Hueworks.Util.display_name(group) %></h3>
-                  <button
-                    type="button"
-                    class="hw-edit-button"
-                    phx-click="open_edit"
-                    phx-value-type="group"
-                    phx-value-id={group.id}
-                    aria-label="Edit group name"
-                  >
-                    <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
-                      <path d="M16.5 3.5a2.1 2.1 0 0 1 3 3l-10 10L6 17l.5-3.5 10-10z"></path>
-                    </svg>
-                  </button>
-                </div>
-                <p class="hw-meta">source: <%= group.source %></p>
-                <p class="hw-meta">
-                  Area:
-                  <%= if group.area_id do %>
-                    <%= case Enum.find(@areas, &(&1.id == group.area_id)) do %>
-                      <% nil -> %>No Area Assigned
-                      <% area -> %><%= Hueworks.Util.display_name(area) %>
-                    <% end %>
-                  <% else %>
-                    No Area Assigned
-                  <% end %>
-                </p>
-              </div>
-              <span class="hw-status-badge">group</span>
-            </div>
-
-            <div class="hw-entity-control-row">
-              <% group_power = Presentation.state_value(@group_state, group.id, :power, :off) %>
-              <% manual_adjustment_locked = Presentation.manual_adjustment_locked?(@active_scene_by_area, group.area_id) %>
-              <button
-                class={"hw-button #{if group_power in [:on, "on", true], do: "hw-button-on", else: "hw-button-off"}"}
-                phx-click="toggle"
-                phx-value-type="group"
-                phx-value-id={group.id}
-              >On/Off</button>
-              <HueworksWeb.EntityControlComponents.controls
-                target={group}
-                target_type={:group}
-                state_map={@group_state}
-                disabled={manual_adjustment_locked}
-              />
-            </div>
-          </article>
-        <% end %>
+        <.live_component
+          :for={group <- Filters.filter_entities(@groups, @group_filter, @group_area_filter, @show_disabled_groups)}
+          module={EntityCard}
+          id={"group-card-#{group.id}"}
+          target_type={:group}
+          entity={group}
+          state={Map.get(@group_state, group.id, %{})}
+          area_name={Presentation.area_name(@areas, group.area_id)}
+          locked={Presentation.manual_adjustment_locked?(@manual_lock, :group, group.id)}
+        />
       </div>
     </section>
 
@@ -180,65 +137,16 @@
         </div>
       </div>
       <div class="hw-list">
-        <%= for light <- Filters.filter_lights(@lights, @light_filter, @light_area_filter, @show_disabled_lights, @show_linked_lights) do %>
-          <article class="hw-card hw-entity-card" id={"light-#{light.id}"}>
-            <div class="hw-entity-card-header">
-              <div>
-                <div class="hw-title-row">
-                  <h3><%= Hueworks.Util.display_name(light) %></h3>
-                  <button
-                    type="button"
-                    class="hw-edit-button"
-                    phx-click="open_edit"
-                    phx-value-type="light"
-                    phx-value-id={light.id}
-                    aria-label="Edit light name"
-                  >
-                    <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
-                      <path d="M16.5 3.5a2.1 2.1 0 0 1 3 3l-10 10L6 17l.5-3.5 10-10z"></path>
-                    </svg>
-                  </button>
-                </div>
-                <p class="hw-meta">source: <%= light.source %></p>
-                <p class="hw-meta">
-                  Area:
-                  <%= if light.area_id do %>
-                    <%= case Enum.find(@areas, &(&1.id == light.area_id)) do %>
-                      <% nil -> %>No Area Assigned
-                      <% area -> %><%= Hueworks.Util.display_name(area) %>
-                    <% end %>
-                  <% else %>
-                    No Area Assigned
-                  <% end %>
-                </p>
-              </div>
-              <span
-                :if={to_string(light.source_id) != Hueworks.Util.display_name(light)}
-                class="hw-status-badge"
-                title="Source ID"
-              >
-                ID <%= light.source_id %>
-              </span>
-            </div>
-
-            <div class="hw-entity-control-row">
-              <% light_power = Presentation.state_value(@light_state, light.id, :power, :off) %>
-              <% manual_adjustment_locked = Presentation.manual_adjustment_locked?(@active_scene_by_area, light.area_id) %>
-              <button
-                class={"hw-button #{if light_power in [:on, "on", true], do: "hw-button-on", else: "hw-button-off"}"}
-                phx-click="toggle"
-                phx-value-type="light"
-                phx-value-id={light.id}
-              >On/Off</button>
-              <HueworksWeb.EntityControlComponents.controls
-                target={light}
-                target_type={:light}
-                state_map={@light_state}
-                disabled={manual_adjustment_locked}
-              />
-            </div>
-          </article>
-        <% end %>
+        <.live_component
+          :for={light <- Filters.filter_lights(@lights, @light_filter, @light_area_filter, @show_disabled_lights, @show_linked_lights)}
+          module={EntityCard}
+          id={"light-card-#{light.id}"}
+          target_type={:light}
+          entity={light}
+          state={Map.get(@light_state, light.id, %{})}
+          area_name={Presentation.area_name(@areas, light.area_id)}
+          locked={Presentation.manual_adjustment_locked?(@manual_lock, :light, light.id)}
+        />
       </div>
     </section>
   </div>

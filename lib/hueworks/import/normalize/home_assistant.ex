@@ -60,13 +60,7 @@ defmodule Hueworks.Import.Normalize.HomeAssistant do
     {lights, derived_groups} =
       lights_raw
       |> Enum.reduce({[], []}, fn light, {lights_acc, groups_acc} ->
-        name =
-          first_present([
-            Normalize.fetch(light, :name),
-            Normalize.fetch(light, :friendly_name),
-            Normalize.fetch(light, :entity_id),
-            "HA Light"
-          ])
+        name = ha_entity_name(light, light_states, "HA Light")
 
         device_area_id =
           Normalize.fetch(light, :device_id)
@@ -146,10 +140,17 @@ defmodule Hueworks.Import.Normalize.HomeAssistant do
     light_area_by_id =
       Map.new(lights, fn light -> {light.source_id, light.area_source_id} end)
 
+    members_by_group = group_members_by_source_id(groups_raw, derived_groups)
+
     groups =
       groups_raw
       |> Enum.map(fn group ->
-        members = Normalize.fetch(group, :members) |> Normalize.normalize_list()
+        members =
+          group
+          |> Normalize.fetch(:members)
+          |> Normalize.normalize_list()
+          |> expand_members(members_by_group, MapSet.new([Normalize.fetch(group, :entity_id)]))
+
         area_source_id = Normalize.shared_area_for_members(members, light_area_by_id)
         capabilities = Normalize.aggregate_capabilities(members, light_capabilities_by_id)
 
@@ -158,12 +159,7 @@ defmodule Hueworks.Import.Normalize.HomeAssistant do
         %{
           source: :ha,
           source_id: Normalize.fetch(group, :entity_id),
-          name:
-            first_present([
-              Normalize.fetch(group, :name),
-              Normalize.fetch(group, :entity_id),
-              "HA Group"
-            ]),
+          name: ha_entity_name(group, light_states, "HA Group"),
           classification: "ha_group",
           area_source_id: group_area_source_id,
           space_refs: group_space_refs(group_area_source_id, floor_by_area_id),
@@ -178,7 +174,7 @@ defmodule Hueworks.Import.Normalize.HomeAssistant do
           }
         }
       end)
-      |> Kernel.++(derived_groups)
+      |> Kernel.++(Enum.map(derived_groups, &expand_derived_group(&1, members_by_group)))
 
     memberships = %{
       area_groups:
@@ -219,7 +215,7 @@ defmodule Hueworks.Import.Normalize.HomeAssistant do
       end)
 
     bridge
-    |> Normalize.base_normalized(areas, groups, lights, memberships)
+    |> Normalize.base_normalized(areas, groups, lights, memberships, skipped(raw))
     |> Map.put(:external_spaces, floor_spaces ++ areas)
   end
 
@@ -314,6 +310,85 @@ defmodule Hueworks.Import.Normalize.HomeAssistant do
         |> Map.put("members", members)
         |> Map.put("type", group_type)
     }
+  end
+
+  # A group member may itself be a group (a helper of helpers, a Hue room or ZHA group
+  # entity). Home Assistant applies a group command to every leaf light, so members are
+  # expanded to leaves. A nested group whose own members are unknown stays in the list
+  # unresolved, which marks the outer group incomplete. A group already on the path is
+  # skipped, so cycles terminate.
+  defp group_members_by_source_id(groups_raw, derived_groups) do
+    raw =
+      Map.new(groups_raw, fn group ->
+        {Normalize.fetch(group, :entity_id),
+         group |> Normalize.fetch(:members) |> Normalize.normalize_list()}
+      end)
+
+    derived =
+      Map.new(derived_groups, fn group ->
+        metadata = Normalize.fetch(group, :metadata) || %{}
+        {Normalize.fetch(group, :source_id), Normalize.normalize_list(metadata["members"])}
+      end)
+
+    Map.merge(derived, raw)
+  end
+
+  defp expand_members(members, members_by_group, visited) do
+    members
+    |> Enum.flat_map(fn member ->
+      cond do
+        MapSet.member?(visited, member) ->
+          []
+
+        Map.has_key?(members_by_group, member) ->
+          case Map.fetch!(members_by_group, member) do
+            [] -> [member]
+            nested -> expand_members(nested, members_by_group, MapSet.put(visited, member))
+          end
+
+        true ->
+          [member]
+      end
+    end)
+    |> Enum.uniq()
+  end
+
+  defp expand_derived_group(group, members_by_group) do
+    metadata = Normalize.fetch(group, :metadata) || %{}
+
+    members =
+      metadata
+      |> Map.get("members")
+      |> Normalize.normalize_list()
+      |> expand_members(members_by_group, MapSet.new([Normalize.fetch(group, :source_id)]))
+
+    Map.put(group, :metadata, Map.put(metadata, "members", members))
+  end
+
+  # One list, one reason per entry: lights disabled in Home Assistant, then lights with no
+  # unique ID (no registry entry).
+  @skipped_reasons [
+    disabled_light_entities: "Disabled in Home Assistant, so it is not imported.",
+    unregistered_light_entities:
+      "Has no unique ID in Home Assistant, so it is not imported. " <>
+        "Add a unique_id to the entity's YAML to import it."
+  ]
+
+  defp skipped(raw) do
+    Enum.flat_map(@skipped_reasons, fn {key, reason} ->
+      raw
+      |> Normalize.fetch(key)
+      |> Normalize.normalize_list()
+      |> Enum.map(fn entry ->
+        entity_id = Normalize.fetch(entry, :entity_id)
+
+        %{
+          source_id: entity_id,
+          name: Normalize.fetch(entry, :name) || entity_id,
+          reason: reason
+        }
+      end)
+    end)
   end
 
   defp group_lights_from_groups(groups) do
@@ -446,21 +521,57 @@ defmodule Hueworks.Import.Normalize.HomeAssistant do
     end)
   end
 
+  # A zha/groups member is `%{"endpoint_id" => _, "device" => %{"ieee" => _, ...},
+  # "entities" => [%{"entity_id" => _, ...}]}`. The device's IEEE resolves it to the light
+  # entities on that device; the member's own entity list is the fallback.
   defp zha_member_entities(group, entity_by_ieee) do
-    members = Normalize.fetch(group, :members) |> Normalize.normalize_list()
-
-    members
+    group
+    |> Normalize.fetch(:members)
+    |> Normalize.normalize_list()
     |> Enum.flat_map(fn member ->
-      ieee = Normalize.fetch(member, :ieee) || Normalize.fetch(member, :device_ieee)
-      Map.get(entity_by_ieee, ieee, [])
+      ieee = member |> Normalize.fetch(:device) |> Normalize.fetch(:ieee)
+
+      case Map.get(entity_by_ieee, ieee, []) do
+        [] -> zha_member_entity_ids(member)
+        entity_ids -> entity_ids
+      end
     end)
     |> Enum.uniq()
+  end
+
+  defp zha_member_entity_ids(member) do
+    member
+    |> Normalize.fetch(:entities)
+    |> Normalize.normalize_list()
+    |> Enum.map(&Normalize.fetch(&1, :entity_id))
+    |> Enum.filter(&is_binary/1)
   end
 
   defp group_space_refs(area_source_id, floor_by_area_id) do
     Normalize.space_refs([
       Normalize.space_ref("ha_area", area_source_id, "direct"),
       Normalize.space_ref("ha_floor", Map.get(floor_by_area_id, area_source_id), "inherited")
+    ])
+  end
+
+  # The name Home Assistant shows: the registry name the user set, then the state's
+  # friendly_name, then the registry original_name (for entity-naming integrations only a
+  # suffix such as "Light", or nil), then the entity ID.
+  defp ha_entity_name(entity, light_states, fallback) do
+    entity_id = Normalize.fetch(entity, :entity_id)
+
+    state_friendly_name =
+      light_states
+      |> Normalize.fetch(entity_id)
+      |> Normalize.fetch(:friendly_name)
+
+    first_present([
+      Normalize.fetch(entity, :name),
+      state_friendly_name,
+      Normalize.fetch(entity, :friendly_name),
+      Normalize.fetch(entity, :original_name),
+      entity_id,
+      fallback
     ])
   end
 

@@ -106,6 +106,7 @@ defmodule Hueworks.Control.LightStateSemantics do
   @spec effective_desired_for_light(state_map(), state_map()) :: state_map()
   def effective_desired_for_light(desired, light) when is_map(desired) do
     desired
+    |> maybe_drop_brightness(light)
     |> maybe_clamp_kelvin(light)
     |> maybe_filter_xy(light)
   end
@@ -143,6 +144,24 @@ defmodule Hueworks.Control.LightStateSemantics do
   @spec power_value(state_map()) :: :on | :off | term() | nil
   def power_value(desired) when is_map(desired), do: Map.get(desired, :power)
   def power_value(_desired), do: nil
+
+  # Desired power wins when the desired state says anything about power, since observed
+  # state lags a command; a desired state with no `:power` key leaves it to observation.
+  @spec powered_on?(state_map() | nil, state_map() | nil) :: boolean()
+  def powered_on?(%{power: power}, _observed), do: power == :on
+  def powered_on?(_desired, observed), do: power_value(observed) == :on
+
+  # A light that cannot dim compares and is commanded on power alone. Only an explicit
+  # `false` counts: a light map without the key keeps its brightness.
+  defp maybe_drop_brightness(desired, light) when is_map(light) do
+    if Map.get(light, :supports_brightness) == false do
+      Map.delete(desired, :brightness)
+    else
+      desired
+    end
+  end
+
+  defp maybe_drop_brightness(desired, _light), do: desired
 
   defp supports_temp?(light) when is_map(light) do
     Map.get(light, :supports_temp) == true

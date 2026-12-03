@@ -21,7 +21,9 @@ defmodule Hueworks.Import.Normalize do
     end
   end
 
-  def base_normalized(bridge, areas, groups, lights, memberships) do
+  # `skipped` lists devices the source reported that are deliberately not imported, each
+  # `%{source_id: _, name: _, reason: _}`, so the review can say what it left out.
+  def base_normalized(bridge, areas, groups, lights, memberships, skipped \\ []) do
     %{
       schema_version: @schema_version,
       bridge: %{
@@ -35,9 +37,25 @@ defmodule Hueworks.Import.Normalize do
       areas: areas,
       groups: groups,
       lights: lights,
-      memberships: memberships
+      memberships: memberships,
+      skipped: skipped
     }
   end
+
+  def skipped(normalized) when is_map(normalized) do
+    normalized
+    |> fetch(:skipped)
+    |> normalize_list()
+    |> Enum.map(fn entry ->
+      %{
+        source_id: fetch(entry, :source_id),
+        name: fetch(entry, :name),
+        reason: fetch(entry, :reason)
+      }
+    end)
+  end
+
+  def skipped(_normalized), do: []
 
   def external_spaces(normalized) when is_map(normalized) do
     fetch(normalized, :external_spaces) || fetch(normalized, :areas) || []

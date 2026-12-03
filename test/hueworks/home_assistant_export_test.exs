@@ -283,7 +283,7 @@ defmodule Hueworks.HomeAssistant.ExportTest do
 
     Export.reload()
     _ = :sys.get_state(Export)
-    send(Export, {:mqtt_connected, Export.client_id()})
+    Hueworks.ExportHarness.report_connected()
     _ = :sys.get_state(Export)
 
     {client_id, _topic, _payload} =
@@ -340,7 +340,7 @@ defmodule Hueworks.HomeAssistant.ExportTest do
 
     Export.reload()
     _ = :sys.get_state(Export)
-    send(Export, {:mqtt_connected, Export.client_id()})
+    Hueworks.ExportHarness.report_connected()
     _ = :sys.get_state(Export)
 
     {_client_id, _topic, discovery_payload} =
@@ -379,10 +379,9 @@ defmodule Hueworks.HomeAssistant.ExportTest do
     Export.reload()
     _ = :sys.get_state(Export)
 
-    send(
-      Export,
-      {:mqtt_message, ["hueworks", "ha_export", "scenes", Integer.to_string(scene.id), "set"],
-       "ON"}
+    Hueworks.ExportHarness.deliver_message(
+      ["hueworks", "ha_export", "scenes", Integer.to_string(scene.id), "set"],
+      "ON"
     )
 
     _ = :sys.get_state(Export)
@@ -403,10 +402,9 @@ defmodule Hueworks.HomeAssistant.ExportTest do
     Export.reload()
     _ = :sys.get_state(Export)
 
-    send(
-      Export,
-      {:mqtt_message, ["hueworks", "ha_export", "scenes", Integer.to_string(scene.id), "set"],
-       ~s({"transition_ms":30000})}
+    Hueworks.ExportHarness.deliver_message(
+      ["hueworks", "ha_export", "scenes", Integer.to_string(scene.id), "set"],
+      ~s({"transition_ms":30000})
     )
 
     _ = :sys.get_state(Export)
@@ -435,10 +433,9 @@ defmodule Hueworks.HomeAssistant.ExportTest do
     Export.reload()
     _ = :sys.get_state(Export)
 
-    send(
-      Export,
-      {:mqtt_message, ["hueworks", "ha_export", "scenes", Integer.to_string(requested.id), "set"],
-       ~s({"transition_ms":0})}
+    Hueworks.ExportHarness.deliver_message(
+      ["hueworks", "ha_export", "scenes", Integer.to_string(requested.id), "set"],
+      ~s({"transition_ms":0})
     )
 
     _ = :sys.get_state(Export)
@@ -459,10 +456,9 @@ defmodule Hueworks.HomeAssistant.ExportTest do
     Export.reload()
     _ = :sys.get_state(Export)
 
-    send(
-      Export,
-      {:mqtt_message,
-       ["hueworks", "ha_export", "areas", Integer.to_string(area.id), "scene", "set"], "Evening"}
+    Hueworks.ExportHarness.deliver_message(
+      ["hueworks", "ha_export", "areas", Integer.to_string(area.id), "scene", "set"],
+      "Evening"
     )
 
     _ = :sys.get_state(Export)
@@ -484,11 +480,9 @@ defmodule Hueworks.HomeAssistant.ExportTest do
     Export.reload()
     _ = :sys.get_state(Export)
 
-    send(
-      Export,
-      {:mqtt_message,
-       ["hueworks", "ha_export", "areas", Integer.to_string(area.id), "scene", "set"],
-       ~s({"option":"Evening","transition_ms":45000})}
+    Hueworks.ExportHarness.deliver_message(
+      ["hueworks", "ha_export", "areas", Integer.to_string(area.id), "scene", "set"],
+      ~s({"option":"Evening","transition_ms":45000})
     )
 
     _ = :sys.get_state(Export)
@@ -515,10 +509,9 @@ defmodule Hueworks.HomeAssistant.ExportTest do
     Export.reload()
     _ = :sys.get_state(Export)
 
-    send(
-      Export,
-      {:mqtt_message,
-       ["hueworks", "ha_export", "areas", Integer.to_string(area.id), "scene", "set"], "2026"}
+    Hueworks.ExportHarness.deliver_message(
+      ["hueworks", "ha_export", "areas", Integer.to_string(area.id), "scene", "set"],
+      "2026"
     )
 
     _ = :sys.get_state(Export)
@@ -541,11 +534,9 @@ defmodule Hueworks.HomeAssistant.ExportTest do
 
     log =
       capture_log(fn ->
-        send(
-          Export,
-          {:mqtt_message,
-           ["hueworks", "ha_export", "areas", Integer.to_string(area.id), "scene", "set"],
-           ~s({"option":"Missing","transition_ms":30000})}
+        Hueworks.ExportHarness.deliver_message(
+          ["hueworks", "ha_export", "areas", Integer.to_string(area.id), "scene", "set"],
+          ~s({"option":"Missing","transition_ms":30000})
         )
 
         _ = :sys.get_state(Export)
@@ -569,10 +560,9 @@ defmodule Hueworks.HomeAssistant.ExportTest do
     Export.reload()
     _ = :sys.get_state(Export)
 
-    send(
-      Export,
-      {:mqtt_message,
-       ["hueworks", "ha_export", "areas", Integer.to_string(area.id), "scene", "set"], "Manual"}
+    Hueworks.ExportHarness.deliver_message(
+      ["hueworks", "ha_export", "areas", Integer.to_string(area.id), "scene", "set"],
+      "Manual"
     )
 
     _ = :sys.get_state(Export)
@@ -593,7 +583,7 @@ defmodule Hueworks.HomeAssistant.ExportTest do
 
     Export.reload()
     _ = :sys.get_state(Export)
-    send(Export, {:mqtt_connected, Export.client_id()})
+    Hueworks.ExportHarness.report_connected()
     _ = :sys.get_state(Export)
 
     drain_published_messages()
@@ -619,7 +609,7 @@ defmodule Hueworks.HomeAssistant.ExportTest do
 
     Export.reload()
     _ = :sys.get_state(Export)
-    send(Export, {:mqtt_connected, Export.client_id()})
+    Hueworks.ExportHarness.report_connected()
     _ = :sys.get_state(Export)
     drain_published_messages()
 
@@ -670,7 +660,7 @@ defmodule Hueworks.HomeAssistant.ExportTest do
 
     Export.reload()
     _ = :sys.get_state(Export)
-    send(Export, {:mqtt_connected, Export.client_id()})
+    Hueworks.ExportHarness.report_connected()
     _ = :sys.get_state(Export)
     drain_published_messages()
 
@@ -718,7 +708,7 @@ defmodule Hueworks.HomeAssistant.ExportTest do
 
     Export.reload()
     _ = :sys.get_state(Export)
-    send(Export, {:mqtt_connected, Export.client_id()})
+    Hueworks.ExportHarness.report_connected()
     _ = :sys.get_state(Export)
 
     {_client_id, _topic, _payload} =
@@ -750,10 +740,9 @@ defmodule Hueworks.HomeAssistant.ExportTest do
     Export.reload()
     _ = :sys.get_state(Export)
 
-    send(
-      Export,
-      {:mqtt_message,
-       ["hueworks", "ha_export", "lights", Integer.to_string(light.id), "switch", "set"], "OFF"}
+    Hueworks.ExportHarness.deliver_message(
+      ["hueworks", "ha_export", "lights", Integer.to_string(light.id), "switch", "set"],
+      "OFF"
     )
 
     _ = :sys.get_state(Export)
@@ -775,17 +764,16 @@ defmodule Hueworks.HomeAssistant.ExportTest do
     _ = :sys.get_state(Export)
     drain_published_messages()
 
-    send(
-      Export,
-      {:mqtt_message,
-       [
-         "hueworks",
-         "ha_export",
-         "presence_inputs",
-         Integer.to_string(input.id),
-         "switch",
-         "set"
-       ], "ON"}
+    Hueworks.ExportHarness.deliver_message(
+      [
+        "hueworks",
+        "ha_export",
+        "presence_inputs",
+        Integer.to_string(input.id),
+        "switch",
+        "set"
+      ],
+      "ON"
     )
 
     _ = :sys.get_state(Export)
@@ -843,11 +831,9 @@ defmodule Hueworks.HomeAssistant.ExportTest do
     Export.reload()
     _ = :sys.get_state(Export)
 
-    send(
-      Export,
-      {:mqtt_message,
-       ["hueworks", "ha_export", "groups", Integer.to_string(group.id), "light", "set"],
-       ~s({"state":"ON","brightness":42,"color_temp":3100})}
+    Hueworks.ExportHarness.deliver_message(
+      ["hueworks", "ha_export", "groups", Integer.to_string(group.id), "light", "set"],
+      ~s({"state":"ON","brightness":42,"color_temp":3100})
     )
 
     _ = :sys.get_state(Export)
@@ -879,7 +865,7 @@ defmodule Hueworks.HomeAssistant.ExportTest do
 
     Export.reload()
     _ = :sys.get_state(Export)
-    send(Export, {:mqtt_connected, Export.client_id()})
+    Hueworks.ExportHarness.report_connected()
     _ = :sys.get_state(Export)
     drain_published_messages()
 
@@ -919,7 +905,7 @@ defmodule Hueworks.HomeAssistant.ExportTest do
 
     Export.reload()
     _ = :sys.get_state(Export)
-    send(Export, {:mqtt_connected, Export.client_id()})
+    Hueworks.ExportHarness.report_connected()
     _ = :sys.get_state(Export)
     drain_published_messages()
 
@@ -1020,7 +1006,7 @@ defmodule Hueworks.HomeAssistant.ExportTest do
 
     Export.reload()
     _ = :sys.get_state(Export)
-    send(Export, {:mqtt_connected, Export.client_id()})
+    Hueworks.ExportHarness.report_connected()
     _ = :sys.get_state(Export)
     drain_published_messages()
 
@@ -1092,7 +1078,7 @@ defmodule Hueworks.HomeAssistant.ExportTest do
 
     Export.reload()
     _ = :sys.get_state(Export)
-    send(Export, {:mqtt_connected, Export.client_id()})
+    Hueworks.ExportHarness.report_connected()
     _ = :sys.get_state(Export)
     drain_published_messages()
 
@@ -1132,11 +1118,9 @@ defmodule Hueworks.HomeAssistant.ExportTest do
     _ = :sys.get_state(Export)
     drain_published_messages()
 
-    send(
-      Export,
-      {:mqtt_message,
-       ["hueworks", "ha_export", "lights", Integer.to_string(light.id), "light", "set"],
-       ~s({"state":"ON","brightness":55,"color":{"x":0.2211,"y":0.3322}})}
+    Hueworks.ExportHarness.deliver_message(
+      ["hueworks", "ha_export", "lights", Integer.to_string(light.id), "light", "set"],
+      ~s({"state":"ON","brightness":55,"color":{"x":0.2211,"y":0.3322}})
     )
 
     _ = :sys.get_state(Export)
@@ -1165,7 +1149,7 @@ defmodule Hueworks.HomeAssistant.ExportTest do
 
     Export.reload()
     _ = :sys.get_state(Export)
-    send(Export, {:mqtt_connected, Export.client_id()})
+    Hueworks.ExportHarness.report_connected()
     _ = :sys.get_state(Export)
 
     drain_published_messages()
@@ -1208,7 +1192,7 @@ defmodule Hueworks.HomeAssistant.ExportTest do
 
     Export.reload()
     _ = :sys.get_state(Export)
-    send(Export, {:mqtt_connected, Export.client_id()})
+    Hueworks.ExportHarness.report_connected()
     _ = :sys.get_state(Export)
 
     drain_published_messages()
@@ -1271,7 +1255,7 @@ defmodule Hueworks.HomeAssistant.ExportTest do
 
     Export.reload()
     _ = :sys.get_state(Export)
-    send(Export, {:mqtt_connected, Export.client_id()})
+    Hueworks.ExportHarness.report_connected()
     _ = :sys.get_state(Export)
     drain_published_messages()
 
@@ -1307,7 +1291,7 @@ defmodule Hueworks.HomeAssistant.ExportTest do
 
     Export.reload()
     _ = :sys.get_state(Export)
-    send(Export, {:mqtt_connected, Export.client_id()})
+    Hueworks.ExportHarness.report_connected()
     _ = :sys.get_state(Export)
     drain_published_messages()
 

@@ -1240,6 +1240,13 @@ defmodule Hueworks.HomeKitTest do
       })
 
     scene = Repo.insert!(%Scene{name: "Dinner", area_id: area.id})
+    {:ok, light_state} = Scenes.create_manual_light_state("Dinner Level", %{"brightness" => "42"})
+
+    {:ok, _components} =
+      Scenes.replace_scene_components(scene, [
+        %{name: "Task", light_ids: [light.id], light_state_id: to_string(light_state.id)}
+      ])
+
     ActiveScenes.set_active(scene)
     State.put(:light, light.id, %{power: :on, brightness: 42})
 

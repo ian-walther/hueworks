@@ -41,7 +41,9 @@ defmodule Hueworks.ImportRuntimeRefreshTest do
     bridge = bridge |> Ecto.Changeset.change(import_complete: true) |> Repo.update!()
     bridge_id = bridge.id
 
-    assert {:ok, _} = Import.apply_review(bridge, review!(bridge), normalized(), plan())
+    assert {:ok, _} =
+             Import.apply_review(bridge, review!(bridge), normalized(), reimport_plan())
+
     assert_receive {:bridge_import_applied, ^bridge_id}
     assert Repo.get_by!(Light, bridge_id: bridge_id, source_id: "1")
     refute_receive {:bridge_import_applied, ^bridge_id}, 20
@@ -380,4 +382,14 @@ defmodule Hueworks.ImportRuntimeRefreshTest do
   end
 
   defp plan, do: %{"areas" => %{}, "lights" => %{"1" => true}, "groups" => %{}}
+
+  # A reimport inserts a new entity only when the plan holds an explicit entry for it, as the
+  # reimport review writes.
+  defp reimport_plan do
+    %{
+      "areas" => %{},
+      "lights" => %{"1" => %{"selected" => true, "resolution" => "import"}},
+      "groups" => %{}
+    }
+  end
 end

@@ -35,11 +35,24 @@ defmodule Hueworks.DatabaseMaintenance do
          {:ok, recovery_path} <- recovery_snapshot(db_path, timestamp),
          :ok <- File.rename(temp_path, db_path),
          :ok <- remove_sidecars(db_path) do
+      # The marker of an interrupted migration describes the database just replaced.
+      _ = File.rm(migration_marker_path(db_path))
       {:ok, %{restored_path: db_path, backup_path: backup_path, recovery_path: recovery_path}}
     else
       {:error, _reason} = error -> error
     end
   end
+
+  @doc """
+  The file beside a database that names the pre-migration snapshot of a migration run still
+  in progress. A release writes it before the migrator runs and deletes it when the run
+  returns, so one that exists at start-up marks a failed run of this same database.
+  """
+  def migration_marker_path(db_path) when is_binary(db_path),
+    do: Path.expand(db_path) <> ".migrating"
+
+  @doc "Whether a database file passes SQLite's integrity check and holds tables."
+  def check_integrity(path) when is_binary(path), do: integrity_check(path)
 
   def latest_backup_path(db_path) when is_binary(db_path) do
     db_path = Path.expand(db_path)
@@ -54,6 +67,27 @@ defmodule Hueworks.DatabaseMaintenance do
     |> case do
       nil -> {:error, {:no_backups_found, pattern}}
       path -> {:ok, Path.expand(path)}
+    end
+  end
+
+  @doc """
+  The newest version in a database's `schema_migrations`, or `nil` when it has none.
+  """
+  def schema_version(path) when is_binary(path) do
+    with :ok <- require_existing_file(path),
+         {:ok, conn} <- Sqlite3.open(path, mode: :readonly) do
+      try do
+        if table?(conn, "schema_migrations") do
+          case query(conn, "SELECT MAX(version) FROM schema_migrations") do
+            {:ok, [[version]]} -> {:ok, version}
+            {:error, _reason} = error -> error
+          end
+        else
+          {:ok, nil}
+        end
+      after
+        Sqlite3.close(conn)
+      end
     end
   end
 
@@ -156,7 +190,9 @@ defmodule Hueworks.DatabaseMaintenance do
     with :ok <- require_existing_file(path),
          {:ok, conn} <- Sqlite3.open(path, mode: :readonly) do
       try do
-        run_integrity_check(conn)
+        with :ok <- run_integrity_check(conn) do
+          require_tables(conn)
+        end
       after
         Sqlite3.close(conn)
       end
@@ -179,6 +215,30 @@ defmodule Hueworks.DatabaseMaintenance do
       end
     else
       {:error, reason} -> {:error, {:integrity_check_failed, reason}}
+    end
+  end
+
+  # A zero-byte file opens as an empty database and passes `PRAGMA integrity_check`.
+  defp require_tables(conn) do
+    case query(conn, "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table'") do
+      {:ok, [[count]]} when count > 0 -> :ok
+      {:ok, _rows} -> {:error, {:integrity_check_failed, :no_tables}}
+      {:error, reason} -> {:error, {:integrity_check_failed, reason}}
+    end
+  end
+
+  defp table?(conn, name) do
+    query(conn, "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = #{sql_string(name)}") ==
+      {:ok, [[1]]}
+  end
+
+  defp query(conn, sql) do
+    with {:ok, statement} <- Sqlite3.prepare(conn, sql) do
+      try do
+        Sqlite3.fetch_all(conn, statement)
+      after
+        Sqlite3.release(conn, statement)
+      end
     end
   end
 

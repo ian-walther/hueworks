@@ -7,7 +7,6 @@ This file should stay short. If a future idea is not likely to be acted on soon,
 ## Now
 
 ### Solar Bounds Follow-Up Validation
-Reference: `planning/global-solar-bounds.md`
 
 - [ ] Observe a natural bounded evening transition and the inherited ramps.
 - [ ] Verify MQTT reconnect/session/last-will behavior during a controlled recovery window.

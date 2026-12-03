@@ -2,6 +2,9 @@ defmodule Hueworks.Schemas.Scene do
   use Ecto.Schema
   import Ecto.Changeset
 
+  alias Hueworks.Control.TransitionPolicy
+  alias Hueworks.Schemas.Name
+
   schema "scenes" do
     field(:name, :string)
     field(:display_name, :string)
@@ -18,6 +21,10 @@ defmodule Hueworks.Schemas.Scene do
     scene
     |> cast(attrs, [:name, :display_name, :metadata, :area_id, :activation_transition_ms])
     |> validate_required([:name, :area_id])
-    |> validate_number(:activation_transition_ms, greater_than: 0)
+    |> Name.validate([:area_id])
+    |> validate_number(:activation_transition_ms,
+      greater_than: 0,
+      less_than_or_equal_to: TransitionPolicy.max_duration_ms()
+    )
   end
 end

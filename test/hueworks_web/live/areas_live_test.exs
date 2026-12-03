@@ -18,7 +18,12 @@ defmodule HueworksWeb.AreasLiveTest do
     assert has_element?(view, "main.hw-content-frame .hw-page-header", "House structure")
     assert has_element?(view, "#area-#{area.id}.hw-area-ledger-card")
     assert has_element?(view, "#area-#{area.id} .hw-area-ledger-body")
-    assert has_element?(view, "#area-#{area.id} section[aria-labelledby='area-#{area.id}-details']", "Area details")
+
+    assert has_element?(
+             view,
+             "#area-#{area.id} section[aria-labelledby='area-#{area.id}-details']",
+             "Area details"
+           )
   end
 
   test "areas page creates an Area through the modal", %{conn: conn} do
@@ -35,6 +40,40 @@ defmodule HueworksWeb.AreasLiveTest do
 
     area = Repo.get_by!(Area, name: "Guest Area")
     assert area.display_name == nil
+  end
+
+  test "areas page refuses an Area name already in use and says so", %{conn: conn} do
+    Repo.insert!(%Area{name: "Studio", metadata: %{}})
+    {:ok, view, _html} = live(conn, "/areas")
+
+    render_click(element(view, "button[phx-click='open_new']"))
+
+    html =
+      view
+      |> form("form[phx-submit='save_area']", %{"name" => " Studio "})
+      |> render_submit()
+
+    assert html =~ "Area not added: name has already been taken."
+    assert Repo.aggregate(Area, :count) == 1
+  end
+
+  test "areas page lists a scene saved elsewhere and drops one deleted elsewhere, keeping an open modal",
+       %{conn: conn} do
+    area = Repo.insert!(%Area{name: "Studio", metadata: %{}})
+    {:ok, view, _html} = live(conn, "/areas")
+
+    render_click(element(view, "button[phx-click='open_new']"))
+    render_change(view, "update_area", %{"name" => "Half typed"})
+
+    {:ok, scene} = Scenes.create_scene(%{name: "Late", area_id: area.id})
+    assert render(view) =~ "Late"
+    assert has_element?(view, "form[phx-submit='save_area'] input[value='Half typed']")
+
+    {:ok, _} = Scenes.delete_scene(scene)
+    refute render(view) =~ "Late"
+
+    send(view.pid, {:presence_input_deleted, 123})
+    assert render(view) =~ "Studio"
   end
 
   test "areas page updates an Area display name through the modal", %{conn: conn} do

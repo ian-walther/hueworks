@@ -137,35 +137,19 @@ defmodule Hueworks.Schemas.Bridge.Credentials do
     end
   end
 
-  defp prune_unused_fields(changeset, :hue) do
-    changeset
-    |> keep_fields([:api_key])
-  end
+  @doc """
+  The credential fields a bridge of `type` stores. Every other field is cleared on cast.
+  """
+  def fields_for(:hue), do: [:api_key]
 
-  defp prune_unused_fields(changeset, :ha) do
-    changeset
-    |> keep_fields([
-      :token,
-      :auth_type,
-      :access_token,
-      :refresh_token,
-      :expires_at,
-      :client_id,
-      :auth_status
-    ])
-  end
+  def fields_for(:ha),
+    do: [:token, :auth_type, :access_token, :refresh_token, :expires_at, :client_id, :auth_status]
 
-  defp prune_unused_fields(changeset, :caseta) do
-    changeset
-    |> keep_fields([:cert_path, :key_path, :cacert_path])
-  end
+  def fields_for(:caseta), do: [:cert_path, :key_path, :cacert_path]
+  def fields_for(:z2m), do: [:broker_port, :username, :password, :base_topic]
+  def fields_for(_type), do: @fields
 
-  defp prune_unused_fields(changeset, :z2m) do
-    changeset
-    |> keep_fields([:broker_port, :username, :password, :base_topic])
-  end
-
-  defp prune_unused_fields(changeset, _type), do: changeset
+  defp prune_unused_fields(changeset, type), do: keep_fields(changeset, fields_for(type))
 
   defp keep_fields(changeset, allowed_fields) do
     drop_fields = @fields -- allowed_fields

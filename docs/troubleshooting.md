@@ -21,6 +21,10 @@ docker compose up -d
 
 Migration startup stops before changing schema when the pre-migration backup cannot be created. Check free space and permissions under `./data/backups`.
 
+## The Page Loads But Nothing Responds
+
+The live connection is refused when the browser's address is not one HueWorks trusts, so buttons do nothing and no error is shown. HueWorks accepts the configured `PHX_HOST`, `localhost`, a name ending in `.local`, and a private, loopback, or link-local IP address. Any other name, such as a single-label host name or one ending in `.lan`, works only when it is set as `PHX_HOST`. Keep `PHX_HOST` set to the address you normally use anyway: it also decides the API base URL shown on Config > Integrations and the Home Assistant authorization callback.
+
 ## Discovery Finds Nothing
 
 - Confirm HueWorks and the bridge are on the same multicast-capable LAN.
@@ -54,14 +58,14 @@ Reimport is a review of upstream differences, not a replacement initial import. 
 
 ## HomeKit Shows No Response
 
-- Confirm Config reports the runtime as running rather than disabled or unavailable.
+- Confirm Config > Integrations > HomeKit Bridge shows the runtime status as running rather than disabled or unavailable.
 - Confirm `HOMEKIT_RUNTIME_ENABLED=true`, the static HomeKit port is reachable, and the Linux host-network overlay is active where required.
-- If Apple Home and HueWorks pairing state diverge, remove the bridge from Apple Home, use Reset Pairing in HueWorks, and pair again.
+- If Apple Home and HueWorks pairing state diverge, remove the bridge from Apple Home, use Reset pairing on Config > Integrations, and pair again.
 
 ## HomeKit Brightness Lags Or Snaps Back
 
 - Set `ADVANCED_DEBUG_LOGGING=true` and watch for `[homekit] write_accepted` and `[homekit] write_applied` lines. `accept_ms` is the time HomeKit waited; `coalesce_ms` and `apply_ms` show where the rest went.
-- A brightness write while a HueWorks scene is active in that area is refused by design; the scene owns brightness.
+- A brightness write to a light that is on and covered by the HueWorks scene active in its area is refused by design; the scene owns its brightness. To a covered light that is off it switches the light on at the scene's level, so the slider moves to that level. A light the active scene does not cover (one that joined the area after the scene was last saved) takes the written brightness as if no scene were active, until the scene is saved again.
 - See `docs/homekit-internals.md` for how the write, read, and notification paths work.
 
 ## Before Reporting A Bug

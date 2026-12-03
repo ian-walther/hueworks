@@ -15,6 +15,8 @@ defmodule Hueworks.Subscription.CasetaEventStream.Connection do
   alias Hueworks.Schemas.{Light, PicoButton, PicoDevice}
 
   @refresh_interval_ms 2_000
+  @default_keepalive_ms 30_000
+  @ping %{"CommuniqueType" => "ReadRequest", "Header" => %{"Url" => "/server/1/status/ping"}}
 
   def refresh(pid, _bridge) do
     :ok = GenServer.call(pid, :refresh_indexes)
@@ -44,7 +46,9 @@ defmodule Hueworks.Subscription.CasetaEventStream.Connection do
       lights: %{},
       pico_button_ids: [],
       last_refresh_at: 0,
-      connect_fun: connect_fun
+      connect_fun: connect_fun,
+      keepalive_ms: Keyword.get(opts, :keepalive_ms, @default_keepalive_ms),
+      keepalive: nil
     }
 
     {:ok, state, {:continue, :connect}}
@@ -69,7 +73,7 @@ defmodule Hueworks.Subscription.CasetaEventStream.Connection do
         subscribe_button_events(state)
         :ssl.setopts(socket, active: :once, packet: :line)
 
-        {:noreply, state}
+        {:noreply, arm_keepalive(state, :quiet)}
 
       {:error, reason} ->
         Logger.warning("Caseta LEAP connection failed: #{inspect(reason)}")
@@ -77,11 +81,45 @@ defmodule Hueworks.Subscription.CasetaEventStream.Connection do
     end
   end
 
+  # Any line received shows the bridge is still there.
   @impl true
   def handle_info({:ssl, socket, data}, state) do
     :ssl.setopts(socket, active: :once)
-    handle_frame(data, state)
+    handle_frame(data, arm_keepalive(state, :quiet))
   end
+
+  # A bridge that loses power can leave the socket half-open: nothing arrives and nothing
+  # errors. After one quiet interval the bridge is pinged; after a second the process stops
+  # so GenericEventStream starts a new connection.
+  @impl true
+  def handle_info({:keepalive, token}, %{keepalive: {_timer, token, :quiet}} = state) do
+    case CasetaLeap.send_request(:ssl, state.socket, @ping) do
+      :ok ->
+        {:noreply, arm_keepalive(state, :pinged)}
+
+      {:error, reason} ->
+        Logger.warning(
+          "Caseta LEAP ping failed for #{state.bridge.name} (#{state.bridge.host}): " <>
+            inspect(reason)
+        )
+
+        {:stop, :normal, state}
+    end
+  end
+
+  @impl true
+  def handle_info({:keepalive, token}, %{keepalive: {_timer, token, :pinged}} = state) do
+    Logger.warning(
+      "Caseta LEAP connection to #{state.bridge.name} (#{state.bridge.host}) went silent; " <>
+        "reconnecting"
+    )
+
+    {:stop, :normal, state}
+  end
+
+  # A timer message already in the mailbox carries a token that no longer matches.
+  @impl true
+  def handle_info({:keepalive, _stale_token}, state), do: {:noreply, state}
 
   @impl true
   def handle_info({:ssl_closed, _socket}, state) do
@@ -128,12 +166,7 @@ defmodule Hueworks.Subscription.CasetaEventStream.Connection do
         state
 
       light_id ->
-        update =
-          %{}
-          |> Map.merge(StateParser.brightness_from_0_100(level))
-          |> Map.merge(StateParser.power_from_level(level))
-
-        State.put(:light, light_id, update)
+        State.put(:light, light_id, StateParser.caseta_level_state(level))
         state
     end
   end
@@ -352,5 +385,17 @@ defmodule Hueworks.Subscription.CasetaEventStream.Connection do
       [credentials.cert_path, credentials.key_path, credentials.cacert_path],
       &CasetaLeap.invalid_credential?/1
     )
+  end
+
+  defp arm_keepalive(state, stage) do
+    case Map.get(state, :keepalive) do
+      {timer, _token, _stage} -> Process.cancel_timer(timer)
+      nil -> :ok
+    end
+
+    token = make_ref()
+    interval = Map.get(state, :keepalive_ms, @default_keepalive_ms)
+    timer = Process.send_after(self(), {:keepalive, token}, interval)
+    Map.put(state, :keepalive, {timer, token, stage})
   end
 end

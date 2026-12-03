@@ -24,6 +24,28 @@ defmodule Hueworks.Control.TransitionPolicyTest do
            }
   end
 
+  test "no transition is longer than 24 hours" do
+    day_ms = 24 * 60 * 60 * 1000
+
+    assert TransitionPolicy.max_duration_ms() == day_ms
+    assert TransitionPolicy.new(day_ms + 1, :none).duration_ms == day_ms
+    assert TransitionPolicy.new(1_000_000_000_000_000, :none).duration_ms == day_ms
+    assert TransitionPolicy.new(day_ms, :none).duration_ms == day_ms
+
+    assert TransitionPolicy.scene_activation(%{activation_transition_ms: nil}, day_ms * 2) ==
+             %TransitionPolicy{duration_ms: day_ms, scaling: :none}
+
+    scene = Repo.insert!(%Scene{name: "Long", area_id: Repo.insert!(%Area{name: "Den"}).id})
+
+    assert {:error, changeset} =
+             Scenes.update_scene(scene, %{activation_transition_ms: day_ms + 1})
+
+    assert Keyword.has_key?(changeset.errors, :activation_transition_ms)
+
+    changeset = AppSetting.changeset(%AppSetting{}, %{default_transition_ms: day_ms + 1})
+    assert Keyword.has_key?(changeset.errors, :default_transition_ms)
+  end
+
   test "circadian policy is fixed and unscaled" do
     assert TransitionPolicy.circadian() == %TransitionPolicy{
              duration_ms: 500,

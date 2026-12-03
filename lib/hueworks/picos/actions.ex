@@ -5,7 +5,6 @@ defmodule Hueworks.Picos.Actions do
 
   import Ecto.Query, only: [from: 2]
 
-  alias Hueworks.Control.{DesiredState, State}
   alias Hueworks.Lights.ManualControl
   alias Hueworks.Picos
   alias Hueworks.Picos.Targets
@@ -130,7 +129,7 @@ defmodule Hueworks.Picos.Actions do
       |> ActionConfig.from_map()
       |> action_light_ids(device)
 
-    any_on? = Enum.any?(light_ids, &light_powered?/1)
+    any_on? = Enum.any?(light_ids, &ManualControl.already_on?/1)
 
     action = if(any_on?, do: :off, else: :on)
 
@@ -171,10 +170,8 @@ defmodule Hueworks.Picos.Actions do
     :ignored
   end
 
-  defp action_light_ids(%ActionConfig{light_ids: light_ids}, _device) when light_ids != [] do
-    Targets.normalize_integer_ids(light_ids)
-  end
-
+  # The current targets decide: a stored `target_kind` (control groups or a scene) wins over
+  # a legacy light list a row bound before BH-PIC-3 may still carry.
   defp action_light_ids(
          %ActionConfig{target_kind: :control_groups, target_ids: target_ids},
          device
@@ -189,12 +186,14 @@ defmodule Hueworks.Picos.Actions do
     |> Enum.uniq()
   end
 
-  defp action_light_ids(_config, _device), do: []
-
-  defp light_powered?(light_id) do
-    state = DesiredState.get(:light, light_id) || State.get(:light, light_id) || %{}
-    Map.get(state, :power) == :on
+  # Legacy five-button preset lights, used only when no current target is stored, held to
+  # the lights that still exist in the Pico's Area, as control-group targets are.
+  defp action_light_ids(%ActionConfig{target_kind: :none, light_ids: light_ids}, device)
+       when light_ids != [] do
+    Targets.expand_area_targets(device.area_id, [], light_ids)
   end
+
+  defp action_light_ids(_config, _device), do: []
 
   defp broadcast_press(topic, pico_device_id, button_source_id) do
     PubSub.broadcast(

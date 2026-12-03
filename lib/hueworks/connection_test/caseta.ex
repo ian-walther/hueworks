@@ -33,13 +33,39 @@ defmodule Hueworks.ConnectionTest.Caseta do
         end
 
       {:error, reason} ->
-        {:error, Message.transport(:caseta, host, reason)}
+        {:error, connect_error_message(host, reason)}
     end
   end
 
   def test(_host, _staged, _ssl_module) do
     {:error, "Caseta test failed: missing required credential files."}
   end
+
+  @doc """
+  Describes a failed Caseta connect. Credential-file problems name the file to upload again
+  rather than sending the operator to the network; everything else is a transport message.
+  """
+  def connect_error_message(_host, {:options, {option, _path, _reason}}) do
+    "The Caseta #{credential_label(option)} could not be used. " <>
+      "Upload the certificate, private key, and CA files again, then retry."
+  end
+
+  def connect_error_message(_host, :missing_credentials) do
+    "Caseta credential files are missing. " <>
+      "Upload the certificate, private key, and CA files, then retry."
+  end
+
+  def connect_error_message(host, {:tls_alert, _alert}) do
+    "The Caseta bridge at #{host} rejected the uploaded credentials. " <>
+      "Upload the certificate, private key, and CA files again, then retry."
+  end
+
+  def connect_error_message(host, reason), do: Message.transport(:caseta, host, reason)
+
+  defp credential_label(:certfile), do: "certificate file"
+  defp credential_label(:keyfile), do: "private key file"
+  defp credential_label(:cacertfile), do: "CA file"
+  defp credential_label(_option), do: "credential files"
 
   defp validate_leap(host, socket, ssl_module) do
     request = %{

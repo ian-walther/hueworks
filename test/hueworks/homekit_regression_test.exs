@@ -250,7 +250,17 @@ defmodule Hueworks.HomeKitRegressionTest do
     area: area,
     light: light
   } do
-    scene = Repo.insert!(%Schemas.Scene{name: "Scene taking ownership", area_id: area.id})
+    {:ok, light_state} =
+      Hueworks.Scenes.create_light_state("Owning", :manual, %{"brightness" => "42"})
+
+    {:ok, scene} =
+      Hueworks.Scenes.create_scene(%{name: "Scene taking ownership", area_id: area.id})
+
+    {:ok, _} =
+      Hueworks.Scenes.replace_scene_components(scene, [
+        %{name: "Light", light_ids: [light.id], light_state_id: light_state.id}
+      ])
+
     Application.put_env(:hueworks, :homekit_notify_debounce_ms, 100)
     State.put(:light, light.id, %{power: :on, brightness: 42})
     start_supervised!(Bridge)
@@ -388,17 +398,24 @@ defmodule Hueworks.HomeKitRegressionTest do
     Repo.insert!(%Schemas.GroupLight{group_id: group.id, light_id: light.id})
     State.put(:light, light.id, %{power: :off, brightness: 42})
 
-    # Brightness alone does not request power on. Merging it with the earlier group On
-    # must not replay that stale power instruction after the intervening light Off.
+    # A group On that a brightness legitimately coalesced into must not be replayed after
+    # the newer light Off.
+    :ok = ValueStore.put_value(true, kind: :group, id: group.id)
+    :ok = ValueStore.put_value(20, kind: :group, id: group.id, characteristic: :brightness)
+    :ok = ValueStore.put_value(false, kind: :light, id: light.id)
+    :ok = Writer.flush()
+
+    assert DesiredState.get(:light, light.id) == %{power: :off}
+
+    # A brightness accepted after the Off is a separate, later write. It switches the off
+    # light on at that level, the rest from the manual baseline (BH-SCN-5, BH-SCN-7).
     :ok = ValueStore.put_value(true, kind: :group, id: group.id)
     :ok = ValueStore.put_value(false, kind: :light, id: light.id)
     :ok = ValueStore.put_value(20, kind: :group, id: group.id, characteristic: :brightness)
     :ok = Writer.flush()
 
-    # Desired state deliberately drops light levels while power is off
-    # (LightStateSemantics.normalize_power_off/1), so the brightness applied after the
-    # Off leaves no trace; what matters is that the older On was not replayed.
-    assert %{power: :off} = DesiredState.get(:light, light.id)
+    assert DesiredState.get(:light, light.id) ==
+             Map.put(Hueworks.Control.ManualBaseline.power_on_state(), :brightness, 20)
   end
 
   def pause_override_read(_event, _measurements, metadata, config) do

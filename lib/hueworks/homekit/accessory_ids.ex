@@ -31,6 +31,9 @@ defmodule Hueworks.HomeKit.AccessoryIds do
   def service_key, do: @service_key
   def bridge_serial_number, do: @bridge_serial_number
 
+  @doc "Every accessory ID stored so far, by serial number. Reads only."
+  def stored, do: Map.new(Repo.all(HomeKitAccessoryId), &{&1.serial_number, &1.aid})
+
   @doc """
   Returns the accessory ID for every serial number, assigning the next free ID to any
   serial number seen for the first time, in the order given. With `reserve_bridge?: true`
@@ -38,7 +41,7 @@ defmodule Hueworks.HomeKit.AccessoryIds do
   then also carries the bridge's ID under `bridge_serial_number/0`.
   """
   def assign(serial_numbers, opts \\ []) when is_list(serial_numbers) do
-    existing = Map.new(Repo.all(HomeKitAccessoryId), &{&1.serial_number, &1.aid})
+    existing = stored()
 
     existing =
       if existing == %{} and Keyword.get(opts, :reserve_bridge?, false) do

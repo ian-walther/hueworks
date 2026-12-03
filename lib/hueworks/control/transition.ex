@@ -43,9 +43,12 @@ defmodule Hueworks.Control.Transition do
 
   def brightness_delta_percent(_desired, _physical), do: nil
 
+  # The Hue v1 API types `transitiontime` (deciseconds) as uint16.
+  @hue_max_transitiontime 65_535
+
   def hue_transitiontime(opts) do
     case transition_ms(opts) do
-      value when is_integer(value) -> round(value / 100)
+      value when is_integer(value) -> min(round(value / 100), @hue_max_transitiontime)
       _ -> nil
     end
   end
@@ -57,16 +60,18 @@ defmodule Hueworks.Control.Transition do
     end
   end
 
+  # Bridges keep reporting the last brightness while a light is off, so power is checked
+  # first: an off light is at brightness zero whatever level it last reported.
   defp brightness_percent(state) do
     cond do
+      off_target?(state) ->
+        0
+
       has_brightness_key?(state) ->
         state
         |> brightness_value()
         |> Util.normalize_percent()
         |> round()
-
-      off_target?(state) ->
-        0
 
       true ->
         nil

@@ -62,6 +62,20 @@
   </section>
 
   <%= if not is_nil(@normalized) and @import_status != :applied do %>
+  <%= if normalized_entries(@normalized, :lights) == [] do %>
+    <div id="initial-import-empty" class="hw-callout hw-callout-warning hw-callout-block">
+      <h2>The bridge reported no lights.</h2>
+      <p>
+        Nothing can be imported from <%= @bridge.name %> yet. Check that the bridge is reachable
+        and has lights, then try again.
+      </p>
+      <button type="button" class="hw-button" phx-click="import_configuration">Try again</button>
+    </div>
+
+    <HueworksWeb.ConfigComponents.not_imported entries={
+      Hueworks.Import.Normalize.skipped(@normalized)
+    } />
+  <% else %>
     <% areas = normalized_entries(@normalized, :areas) %>
     <% lights = normalized_entries(@normalized, :lights) %>
     <% groups = normalized_entries(@normalized, :groups) %>
@@ -232,6 +246,10 @@
       </article>
     </section>
 
+    <HueworksWeb.ConfigComponents.not_imported entries={
+      Hueworks.Import.Normalize.skipped(@normalized)
+    } />
+
     <aside class="hw-action-bar" aria-label="Apply initial bridge import">
       <div>
         <p class="hw-eyebrow">Ready to create</p>
@@ -246,5 +264,6 @@
         Apply Initial Import
       </button>
     </aside>
+  <% end %>
   <% end %>
 </HueworksWeb.ConfigComponents.page>

@@ -24,13 +24,7 @@ defmodule Hueworks.Control.Bootstrap.Caseta do
               zone |> get_in(["Zone", "href"]) |> to_string() |> String.split("/") |> List.last()
 
             if entry = Map.get(lights, source_id) do
-              attrs =
-                Map.merge(
-                  StateParser.brightness_from_0_100(zone["Level"]),
-                  StateParser.power_from_level(zone["Level"])
-                )
-
-              Observations.put(:light, entry, attrs)
+              Observations.put(:light, entry, StateParser.caseta_level_state(zone["Level"]))
             end
           end)
 

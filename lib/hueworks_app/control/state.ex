@@ -50,13 +50,20 @@ defmodule Hueworks.Control.State do
 
   @spec get(entity_type(), entity_id()) :: state_map() | nil
   def get(type, id) do
-    case :ets.lookup(@table, {type, id}) do
+    case lookup(@table, {type, id}) do
       [{_key, state}] -> state
       [] -> nil
     end
   end
 
+  # A report with no readable state (Home Assistant's `unavailable`, a Hue event carrying no
+  # power, level, or color) is no observation: it leaves the state, its observation
+  # version, and its timestamp alone and broadcasts nothing.
   @spec put(entity_type(), entity_id(), state_map()) :: state_map()
+  def put(type, id, attrs) when is_map(attrs) and map_size(attrs) == 0 do
+    get(type, id) || %{}
+  end
+
   def put(type, id, attrs) when is_map(attrs) do
     GenServer.call(__MODULE__, {:put, type, id, attrs})
   end
@@ -66,14 +73,14 @@ defmodule Hueworks.Control.State do
   end
 
   def observation_version(type, id) do
-    case :ets.lookup(@observed_at_table, {type, id}) do
+    case lookup(@observed_at_table, {type, id}) do
       [{_key, _timestamp, version}] -> version
       [] -> nil
     end
   end
 
   def observed_at(type, id) do
-    case :ets.lookup(@observed_at_table, {type, id}) do
+    case lookup(@observed_at_table, {type, id}) do
       [{_key, timestamp, _version}] -> timestamp
       [] -> nil
     end
@@ -220,5 +227,11 @@ defmodule Hueworks.Control.State do
 
   defp broadcast_update({type, id}, state) do
     PubSub.broadcast(Hueworks.PubSub, @topic, {:control_state, type, id, state})
+  end
+
+  # The tables exist only while the owning process is alive; a reader that runs while it is
+  # down or restarting gets a miss instead of an `ArgumentError`.
+  defp lookup(table, key) do
+    if :ets.whereis(table) == :undefined, do: [], else: :ets.lookup(table, key)
   end
 end

@@ -40,7 +40,7 @@ defmodule HueworksWeb.BridgeReimportLive do
          completion_summary: nil,
          destructive_preview: [],
          destructive_confirmation: [],
-         areas: Repo.all(from(r in Area, order_by: [asc: r.name]))
+         areas: list_areas()
        )}
     else
       {:ok, redirect(socket, to: "/config/bridges/#{bridge.id}/import")}
@@ -130,8 +130,34 @@ defmodule HueworksWeb.BridgeReimportLive do
   def resolution_options(:missing),
     do: [{"Keep", "keep"}, {"Disable", "disable"}, {"Delete", "delete"}]
 
-  def resolution_options(:ambiguous_identity), do: [{"Keep separate", "keep_separate"}]
+  def resolution_options(:ambiguous_identity),
+    do: [{"Keep separate", "keep_separate"}, {"Same light", "same_entity"}]
+
   def resolution_options(_status), do: []
+
+  def resolution_options(:ambiguous_identity, :group),
+    do: [{"Keep separate", "keep_separate"}, {"Same group", "same_entity"}]
+
+  def resolution_options(status, _type), do: resolution_options(status)
+
+  # "Same light"/"Same group" refreshes the stored row holding the item's source ID, and is
+  # offered only where the review found the identity rule allows it: that row's own key is
+  # the only conflict (`EntityMatch.same_entity_allowed/3`). "Delete old light"/"Delete old
+  # group" deletes that stored row, so the bridge's entity is offered as new on the next
+  # reimport; it is offered where the plan recorded the row's key (`old_row_deletable?`).
+  def item_resolution_options(%{status: status, type: type} = item) do
+    status
+    |> resolution_options(type)
+    |> Enum.reject(fn {_label, value} ->
+      value == "same_entity" and not Map.get(item, :same_entity_allowed?, false)
+    end)
+    |> Kernel.++(old_row_delete_option(item))
+  end
+
+  defp old_row_delete_option(%{status: :ambiguous_identity, old_row_deletable?: true} = item),
+    do: [{"Delete old #{String.downcase(item.type_label)}", "delete"}]
+
+  defp old_row_delete_option(_item), do: []
 
   def status_label(:new), do: "New"
   def status_label(:duplicate), do: "Possible duplicate"
@@ -239,6 +265,8 @@ defmodule HueworksWeb.BridgeReimportLive do
     ReviewPlan.put_entity_area(plan, type, source_id, target_area_id)
   end
 
+  defp list_areas, do: Repo.all(from(r in Area, order_by: [asc: r.name]))
+
   defp sync_created_areas(plan, base_plan, normalized_import) do
     base_plan
     |> Normalize.fetch(:areas)
@@ -327,15 +355,17 @@ defmodule HueworksWeb.BridgeReimportLive do
     |> put_notice(:error, message)
   end
 
+  # The review is rebuilt from the database as it is now, its Areas included: an Area
+  # deleted or renamed in another tab is what made the apply out of date, and keeping the
+  # list read at mount would prefill the same stale target again.
   defp maybe_refresh_stale_review(socket, reason) do
     if stale_review_reason?(reason) do
+      areas = list_areas()
       normalized_db = NormalizeFromDb.normalize(socket.assigns.bridge)
-
-      reimport =
-        ReimportPlan.build(socket.assigns.normalized_import, normalized_db, socket.assigns.areas)
+      reimport = ReimportPlan.build(socket.assigns.normalized_import, normalized_db, areas)
 
       socket
-      |> assign(normalized_db: normalized_db, reimport: reimport)
+      |> assign(areas: areas, normalized_db: normalized_db, reimport: reimport)
       |> assign_review(reimport.plan)
     else
       socket
@@ -383,6 +413,7 @@ defmodule HueworksWeb.BridgeReimportLive do
     Application.get_env(:hueworks, :import_pipeline, Hueworks.Import.Pipeline)
   end
 
-  defp truncate(value, max) when byte_size(value) <= max, do: value
-  defp truncate(value, max), do: binary_part(value, 0, max) <> "..."
+  defp truncate(value, max) do
+    if String.length(value) <= max, do: value, else: String.slice(value, 0, max) <> "..."
+  end
 end

@@ -98,6 +98,7 @@ defmodule Hueworks.Import.JsonShapeTest do
 
     light = Repo.get_by!(Light, bridge_id: bridge.id, source_id: "light.one")
     assert light.area_id == nil
-    assert Repo.aggregate(Area, :count) == 1
+    # No light ends up in "Office", so the first import creates no Area for it.
+    assert Repo.aggregate(Area, :count) == 0
   end
 end

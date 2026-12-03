@@ -35,6 +35,15 @@ defmodule Hueworks.ConnectionTest.Message do
     "#{label(type)} at #{host} returned HTTP #{status}. Details: #{detail(body)}"
   end
 
+  @doc """
+  An address that answered HTTP 200 with something that is not a Hue bridge's
+  configuration (a router or NAS page, plain text, an empty body). It says nothing about
+  the key, so it is not the rejected-key message.
+  """
+  def not_a_bridge(:hue, host) do
+    "The address #{host} did not answer as a Hue bridge. Check that it is the bridge's address, then retry."
+  end
+
   def unexpected(type, host, reason) do
     "#{label(type)} connection testing stopped unexpectedly. Retry the test. Details: #{detail(reason)}"
     |> maybe_include_host(host)
@@ -59,6 +68,8 @@ defmodule Hueworks.ConnectionTest.Message do
     |> String.slice(0, @detail_limit)
   end
 
-  defp inspect_value(value) when is_binary(value), do: value
+  # A reply body can be in any encoding; the message goes to the browser, so it is made
+  # valid UTF-8 before it is sliced.
+  defp inspect_value(value) when is_binary(value), do: String.replace_invalid(value)
   defp inspect_value(value), do: inspect(value)
 end

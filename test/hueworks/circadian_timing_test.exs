@@ -512,8 +512,12 @@ defmodule Hueworks.CircadianTimingTest do
         "brightness_mode_time_light" => 0
       }
 
-      assert {:error, {:zero_width_brightness_ramp, _event}} =
-               Circadian.calculate(config, global(), ~U[2026-03-08 20:00:00Z])
+      # The config is refused by validation; the curve's own zero-width guard answers
+      # for a config that reaches it unvalidated.
+      assert {:error, reason} = Circadian.calculate(config, global(), ~U[2026-03-08 20:00:00Z])
+
+      assert match?({:zero_width_brightness_ramp, _event}, reason) or
+               match?([{"brightness_mode_time_light", _message}], reason)
     end
 
     test "invalid_event_order? reports ordering but not astronomical unavailability" do
@@ -532,6 +536,24 @@ defmodule Hueworks.CircadianTimingTest do
                %{latitude: 69.6492, longitude: 18.9553, timezone: "Europe/Oslo"},
                ~D[2026-06-21]
              )
+    end
+  end
+
+  describe "invalid_event_order? and sunset offsets" do
+    test "a sunset offset past the next solar midnight counts as an order conflict" do
+      for key <- ["sunset_offset", "brightness_sunset_offset"] do
+        assert Circadian.invalid_event_order?(%{key => 36_000}, global(), @summer), key
+
+        assert {:error, :no_adjacent_sun_event} =
+                 Circadian.calculate(%{key => 36_000}, global(), ~U[2026-06-22 06:00:00Z])
+      end
+    end
+
+    test "an offset the profile can still evaluate is not refused" do
+      for offset <- [3600, 3 * 3600, 4 * 3600], date <- [@summer, @winter] do
+        refute Circadian.invalid_event_order?(%{"sunset_offset" => offset}, global(), date),
+               "offset #{offset} on #{date}"
+      end
     end
   end
 

@@ -18,6 +18,18 @@ defmodule Hueworks.Control.Z2MClient do
 
   def control_client_id(bridge_id), do: Hueworks.Instance.z2m_client_id("hwz2mc", bridge_id)
 
+  @doc "Closes the bridge's control client, if one was started."
+  def stop(bridge_id) do
+    case GenServer.whereis(Tortoise.Connection.via_name(control_client_id(bridge_id))) do
+      pid when is_pid(pid) ->
+        _ = Hueworks.Mqtt.ConnectionSupervisor.terminate_child(pid)
+        :ok
+
+      _ ->
+        :ok
+    end
+  end
+
   defp ensure_connection(client_id, config) do
     connection_mod = connection_module()
 
@@ -42,7 +54,9 @@ defmodule Hueworks.Control.Z2MClient do
       ]
       |> Keyword.merge(Z2MConfig.tortoise_auth_opts(config))
 
-    case supervisor_module().start_child(start_opts) do
+    case start_opts
+         |> Hueworks.Mqtt.ConnectionSupervisor.temporary()
+         |> supervisor_module().start_child() do
       {:ok, _pid} ->
         await_connection(client_id)
 
@@ -61,8 +75,9 @@ defmodule Hueworks.Control.Z2MClient do
     end
   end
 
+  # A connection that drops between the check above and this publish is not waited for.
   defp publish(client_id, topic, payload) do
-    case tortoise_module().publish(client_id, topic, payload, qos: 0) do
+    case Hueworks.Mqtt.Publish.publish(client_id, topic, payload, [qos: 0], tortoise_module()) do
       :ok -> :ok
       {:error, reason} -> {:error, reason}
     end
@@ -73,7 +88,11 @@ defmodule Hueworks.Control.Z2MClient do
   end
 
   defp supervisor_module do
-    Application.get_env(:hueworks, :z2m_tortoise_supervisor_module, Tortoise.Supervisor)
+    Application.get_env(
+      :hueworks,
+      :z2m_tortoise_supervisor_module,
+      Hueworks.Mqtt.ConnectionSupervisor
+    )
   end
 
   defp connection_module do

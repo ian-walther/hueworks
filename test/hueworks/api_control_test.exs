@@ -43,6 +43,15 @@ defmodule Hueworks.ApiControlTest do
 
   test "preserves normal manual-control restrictions and rejects hidden targets" do
     fixture = fixture()
+
+    {:ok, light_state} =
+      Hueworks.Scenes.create_manual_light_state("API Warm", %{"brightness" => "60"})
+
+    {:ok, _components} =
+      Hueworks.Scenes.replace_scene_components(fixture.scene, [
+        %{name: "Lamp", light_ids: [fixture.light.id], light_state_id: to_string(light_state.id)}
+      ])
+
     assert {:ok, _active_scene} = ActiveScenes.set_active(fixture.scene)
 
     assert {:error, :scene_active_manual_adjustment_not_allowed} =

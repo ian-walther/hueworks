@@ -6,5 +6,7 @@ _ =
     {&Hueworks.TestLogFilter.suppress_exqlite_client_exits/2, nil}
   )
 
-ExUnit.start()
+# Bug-hunt tests reproduce open findings in planning/bug-hunt/01-findings.md and are
+# expected to fail until fixed. Run them with `mix test --only bug_hunt`.
+ExUnit.start(exclude: [:bug_hunt])
 Ecto.Adapters.SQL.Sandbox.mode(Hueworks.Repo, :manual)

@@ -45,16 +45,16 @@ defmodule Hueworks.Z2M.Snapshot do
       ]
       |> Keyword.merge(Z2MConfig.tortoise_auth_opts(config))
 
-    with {:ok, pid} <- Tortoise.Supervisor.start_child(start_opts) do
+    with {:ok, pid} <- Hueworks.Mqtt.ConnectionSupervisor.start_child(start_opts) do
       try do
         await_topics(
           MapSet.new(required_topics),
           MapSet.new(subscribe_topics),
           %{},
-          deadline()
+          %{deadline: deadline(), connected?: false, broker: "#{config.host}:#{config.port}"}
         )
       after
-        DynamicSupervisor.terminate_child(Tortoise.Supervisor, pid)
+        Hueworks.Mqtt.ConnectionSupervisor.terminate_child(pid)
       end
     else
       {:error, reason} -> {:error, format_error(reason)}
@@ -62,29 +62,35 @@ defmodule Hueworks.Z2M.Snapshot do
     end
   end
 
-  defp await_topics(pending, subscribed_topics, payloads, deadline) do
+  # `wait` carries the deadline and whether the connection ever came up. Tortoise does not
+  # pass the connect reason to the handler, so "never connected" is all that can be told
+  # apart from "connected, but nothing under this base topic".
+  defp await_topics(pending, subscribed_topics, payloads, wait) do
     if MapSet.size(pending) == 0 do
       {:ok, payloads}
     else
-      remaining = max(0, deadline - System.monotonic_time(:millisecond))
+      remaining = max(0, wait.deadline - System.monotonic_time(:millisecond))
 
       if remaining == 0 do
-        {:error, missing_topics_message(pending)}
+        {:error, timeout_message(pending, wait)}
       else
         receive do
+          {:z2m_connection, :up} ->
+            await_topics(pending, subscribed_topics, payloads, %{wait | connected?: true})
+
           {:z2m_connection, _status} ->
-            await_topics(pending, subscribed_topics, payloads, deadline)
+            await_topics(pending, subscribed_topics, payloads, wait)
 
           {:z2m_message, topic, raw_payload} ->
-            handle_message(topic, raw_payload, pending, subscribed_topics, payloads, deadline)
+            handle_message(topic, raw_payload, pending, subscribed_topics, payloads, wait)
         after
-          remaining -> {:error, missing_topics_message(pending)}
+          remaining -> {:error, timeout_message(pending, wait)}
         end
       end
     end
   end
 
-  defp handle_message(topic, raw_payload, pending, subscribed_topics, payloads, deadline) do
+  defp handle_message(topic, raw_payload, pending, subscribed_topics, payloads, wait) do
     if MapSet.member?(subscribed_topics, topic) do
       case Jason.decode(IO.iodata_to_binary(raw_payload)) do
         {:ok, decoded} ->
@@ -92,20 +98,27 @@ defmodule Hueworks.Z2M.Snapshot do
             MapSet.delete(pending, topic),
             subscribed_topics,
             Map.put(payloads, topic, decoded),
-            deadline
+            wait
           )
 
         {:error, reason} ->
           if MapSet.member?(pending, topic) do
             {:error, "invalid JSON on #{topic}: #{inspect(reason)}"}
           else
-            await_topics(pending, subscribed_topics, payloads, deadline)
+            await_topics(pending, subscribed_topics, payloads, wait)
           end
       end
     else
-      await_topics(pending, subscribed_topics, payloads, deadline)
+      await_topics(pending, subscribed_topics, payloads, wait)
     end
   end
+
+  defp timeout_message(_pending, %{connected?: false, broker: broker}) do
+    "could not connect to the MQTT broker at #{broker}. " <>
+      "Check the broker host and port, then retry."
+  end
+
+  defp timeout_message(pending, _wait), do: missing_topics_message(pending)
 
   defp missing_topics_message(pending) do
     missing =

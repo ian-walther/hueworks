@@ -32,6 +32,9 @@ defmodule Hueworks.Control.HomeAssistantBridge do
       nil ->
         {:error, :bridge_not_found}
 
+      %Bridge{enabled: false} ->
+        {:error, :bridge_disabled}
+
       bridge ->
         case TokenProvider.token_for(bridge.id) do
           {:ok, token} -> {:ok, Host.base_url(bridge.host), token}

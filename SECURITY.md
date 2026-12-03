@@ -12,7 +12,7 @@ The optional AI API is token-authenticated and disabled by default. That token p
 
 - Keep `.env`, `secrets.json`, bridge certificates, database files, HomeKit pairing data, and AI API tokens out of source control.
 - Restrict access to `./data` and `./credentials` on the Docker host.
-- Rotate an AI API token from Config after suspected disclosure.
+- Rotate an AI API token from Config > Integrations (AI API, Rotate token) after suspected disclosure.
 - Reauthorize or re-pair an integration after its credential is exposed.
 
 ## Reporting

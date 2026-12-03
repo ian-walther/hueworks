@@ -98,7 +98,8 @@ defmodule Hueworks.ApiTest do
     status = Api.status()
     assert status.api_version == "v1"
     assert status.counts.areas == 1
-    assert status.counts.lights == 3
+    # The fixture's hidden duplicate is not a light a user can use.
+    assert status.counts.lights == 2
     assert status.counts.groups == 1
     assert status.runtime.control_state_ready
     assert status.runtime.desired_state_ready
@@ -113,7 +114,7 @@ defmodule Hueworks.ApiTest do
     assert [area] = Api.areas()
     assert area.id == fixture.area.id
     assert area.active_scene.id == fixture.scene.id
-    assert area.entity_counts == %{lights: 3, groups: 1, scenes: 1, presence_inputs: 1}
+    assert area.entity_counts == %{lights: 2, groups: 1, scenes: 1, presence_inputs: 1}
     refute Map.has_key?(area, :lights)
     refute Map.has_key?(area, :groups)
   end

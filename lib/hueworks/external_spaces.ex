@@ -92,6 +92,21 @@ defmodule Hueworks.ExternalSpaces do
     |> Map.new(fn {kind, external_id, area_id} -> {{kind, external_id}, area_id} end)
   end
 
+  def ignored_identities_for_bridge(%Bridge{id: bridge_id}),
+    do: ignored_identities_for_bridge(bridge_id)
+
+  def ignored_identities_for_bridge(bridge_id) when is_integer(bridge_id) do
+    Repo.all(
+      from(es in ExternalSpace,
+        join: ignore in ExternalSpaceIgnore,
+        on: ignore.external_space_id == es.id,
+        where: es.bridge_id == ^bridge_id,
+        select: {es.kind, es.external_id}
+      )
+    )
+    |> MapSet.new()
+  end
+
   def sync_bridge_spaces(%Bridge{} = bridge, spaces, opts \\ []) when is_list(spaces) do
     seen_at = Keyword.get(opts, :seen_at, DateTime.utc_now()) |> DateTime.truncate(:microsecond)
 

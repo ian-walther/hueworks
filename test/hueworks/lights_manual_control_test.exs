@@ -7,7 +7,7 @@ defmodule Hueworks.LightsManualControlTest do
   alias Hueworks.Control.ManualBaseline
   alias Hueworks.Lights.ManualControl
   alias Hueworks.{ActiveScenes, Repo, Scenes}
-  alias Hueworks.Schemas.{Group, GroupLight, Light, Area, Scene}
+  alias Hueworks.Schemas.{Group, GroupLight, Light, LightState, Area, Scene}
 
   setup do
     TraceBuffer.clear()
@@ -342,11 +342,37 @@ defmodule Hueworks.LightsManualControlTest do
 
   test "manual brightness changes are rejected while a scene is active" do
     area = Repo.insert!(%Area{name: "Active Scene Area"})
-    scene = Repo.insert!(%Scene{name: "Evening", area_id: area.id, metadata: %{}})
+
+    bridge =
+      insert_bridge!(%{
+        name: "Active Scene Hue Bridge",
+        type: :hue,
+        host: "192.168.1.96",
+        credentials: %{"api_key" => "test"}
+      })
+
+    light =
+      Repo.insert!(%Light{
+        name: "Active Scene Lamp",
+        source: :hue,
+        source_id: "active-scene-lamp",
+        bridge_id: bridge.id,
+        area_id: area.id,
+        enabled: true
+      })
+
+    {:ok, light_state} = Scenes.create_manual_light_state("Evening Warm", %{"brightness" => "60"})
+    {:ok, scene} = Scenes.create_scene(%{name: "Evening", area_id: area.id})
+
+    {:ok, _components} =
+      Scenes.replace_scene_components(scene, [
+        %{name: "Lamp", light_ids: [light.id], light_state_id: to_string(light_state.id)}
+      ])
+
     {:ok, _} = Hueworks.ActiveScenes.set_active(scene)
 
     assert {:error, :scene_active_manual_adjustment_not_allowed} =
-             ManualControl.apply_updates(area.id, [123], %{brightness: 40})
+             ManualControl.apply_updates(area.id, [light.id], %{brightness: 40})
   end
 
   test "manual power updates remain eligible during circadian deferral" do
@@ -453,16 +479,21 @@ defmodule Hueworks.LightsManualControlTest do
           credentials: %{"api_key" => "test"}
         })
 
-      # A zero-width ramp fails the calculation on any date.
-      {:ok, held} =
-        Scenes.create_light_state("Unavailable", :circadian, %{
-          "override_sunrise_timing" => true,
-          "override_sunset_timing" => true,
-          "sunrise_time" => "06:00:00",
-          "sunset_time" => "18:00:00",
-          "brightness_mode" => "linear",
-          "brightness_mode_time_dark" => 0,
-          "brightness_mode_time_light" => 0
+      # A zero-width ramp fails the calculation on any date. Saving one is refused, so
+      # the row is inserted directly, as a database saved before that refusal holds it.
+      held =
+        Repo.insert!(%LightState{
+          name: "Unavailable",
+          type: :circadian,
+          config: %LightState.Config{
+            override_sunrise_timing: true,
+            override_sunset_timing: true,
+            sunrise_time: "06:00:00",
+            sunset_time: "18:00:00",
+            brightness_mode: :linear,
+            brightness_mode_time_dark: 0,
+            brightness_mode_time_light: 0
+          }
         })
 
       {:ok, manual} =
@@ -545,12 +576,13 @@ defmodule Hueworks.LightsManualControlTest do
              }
     end
 
-    test "a light outside the active scene reports nothing to display", context do
+    test "a light outside the active scene reports the manual baseline", context do
       in_scene = insert_lamp(context, "in-scene-lamp")
       outside = insert_lamp(context, "outside-lamp")
       activate_scene(context, [{"Manual", [in_scene], context.manual}])
 
-      assert {:ok, %{}} == ManualControl.apply_power_action(context.area.id, [outside.id], :on)
+      assert {:ok, ManualBaseline.power_on_state()} ==
+               ManualControl.apply_power_action(context.area.id, [outside.id], :on)
     end
 
     test "an accepted on still reports the scene's attrs", context do
@@ -580,6 +612,20 @@ defmodule Hueworks.LightsManualControlTest do
                ManualControl.apply_power_action(context.area.id, [first.id, second.id], :on)
     end
 
+    test "an on with a level is refused when every target is already on", context do
+      lamp = insert_lamp(context, "lit-lamp")
+      activate_scene(context, [{"Manual", [lamp], context.manual}])
+      DesiredState.put(:light, lamp.id, %{power: :on, brightness: 80, kelvin: 3000})
+
+      assert {:error, :scene_active_manual_adjustment_not_allowed} =
+               ManualControl.apply_updates(context.area.id, [lamp.id], %{
+                 power: :on,
+                 brightness: 40
+               })
+
+      assert DesiredState.get(:light, lamp.id) == %{power: :on, brightness: 80, kelvin: 3000}
+    end
+
     test "an off is still honored and reported during a failed calculation", context do
       lamp = insert_lamp(context, "held-lamp")
       activate_scene(context, [{"Held", [lamp], context.held}])
@@ -597,8 +643,26 @@ defmodule Hueworks.LightsManualControlTest do
   test "without an active scene power still reports the manual baseline" do
     area = Repo.insert!(%Area{name: "No Scene Area"})
 
+    bridge =
+      insert_bridge!(%{
+        name: "No Scene Hue Bridge",
+        type: :hue,
+        host: "192.168.1.97",
+        credentials: %{"api_key" => "test"}
+      })
+
+    light =
+      Repo.insert!(%Light{
+        name: "No Scene Lamp",
+        source: :hue,
+        source_id: "no-scene-lamp",
+        bridge_id: bridge.id,
+        area_id: area.id,
+        enabled: true
+      })
+
     assert {:ok, ManualBaseline.power_on_state()} ==
-             ManualControl.apply_power_action(area.id, [], :on)
+             ManualControl.apply_power_action(area.id, [light.id], :on)
   end
 
   defp drain_executor(server, attempts \\ 5)

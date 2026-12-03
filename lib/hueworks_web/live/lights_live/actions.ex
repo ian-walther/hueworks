@@ -23,12 +23,15 @@ defmodule HueworksWeb.LightsLive.Actions do
        %Result{
          target_type: :light,
          target_id: light.id,
-         attrs: %{brightness: parsed},
+         attrs: level_attrs(%{brightness: parsed}, [light.id]),
          status: "BRIGHTNESS light #{Util.display_name(light)} -> #{parsed}%"
        }}
     else
       {:error, :scene_active_manual_adjustment_not_allowed} ->
         {:error, scene_active_manual_adjustment_message()}
+
+      {:error, {:invalid_area_id, _area_id}} ->
+        {:error, no_area_message("light", id)}
 
       {:error, reason} ->
         {:error, "ERROR light #{id}: #{Util.format_reason(reason)}"}
@@ -45,7 +48,7 @@ defmodule HueworksWeb.LightsLive.Actions do
        %Result{
          target_type: :group,
          target_id: group.id,
-         attrs: %{brightness: parsed},
+         attrs: level_attrs(%{brightness: parsed}, light_ids),
          status: "BRIGHTNESS group #{Util.display_name(group)} -> #{parsed}%"
        }}
     else
@@ -54,6 +57,9 @@ defmodule HueworksWeb.LightsLive.Actions do
 
       {:error, :scene_active_manual_adjustment_not_allowed} ->
         {:error, scene_active_manual_adjustment_message()}
+
+      {:error, {:invalid_area_id, _area_id}} ->
+        {:error, no_area_message("group", id)}
 
       {:error, reason} ->
         {:error, "ERROR group #{id}: #{Util.format_reason(reason)}"}
@@ -68,12 +74,15 @@ defmodule HueworksWeb.LightsLive.Actions do
        %Result{
          target_type: :light,
          target_id: light.id,
-         attrs: %{kelvin: parsed},
+         attrs: level_attrs(%{kelvin: parsed}, [light.id]),
          status: "TEMP light #{Util.display_name(light)} -> #{parsed}K"
        }}
     else
       {:error, :scene_active_manual_adjustment_not_allowed} ->
         {:error, scene_active_manual_adjustment_message()}
+
+      {:error, {:invalid_area_id, _area_id}} ->
+        {:error, no_area_message("light", id)}
 
       {:error, reason} ->
         {:error, "ERROR light #{id}: #{Util.format_reason(reason)}"}
@@ -89,7 +98,7 @@ defmodule HueworksWeb.LightsLive.Actions do
        %Result{
          target_type: :group,
          target_id: group.id,
-         attrs: %{kelvin: parsed},
+         attrs: level_attrs(%{kelvin: parsed}, light_ids),
          status: "TEMP group #{Util.display_name(group)} -> #{parsed}K"
        }}
     else
@@ -98,6 +107,9 @@ defmodule HueworksWeb.LightsLive.Actions do
 
       {:error, :scene_active_manual_adjustment_not_allowed} ->
         {:error, scene_active_manual_adjustment_message()}
+
+      {:error, {:invalid_area_id, _area_id}} ->
+        {:error, no_area_message("group", id)}
 
       {:error, reason} ->
         {:error, "ERROR group #{id}: #{Util.format_reason(reason)}"}
@@ -120,6 +132,9 @@ defmodule HueworksWeb.LightsLive.Actions do
     else
       {:error, :scene_active_manual_adjustment_not_allowed} ->
         {:error, scene_active_manual_adjustment_message()}
+
+      {:error, {:invalid_area_id, _area_id}} ->
+        {:error, no_area_message("light", id)}
 
       {:error, reason} ->
         {:error, "ERROR light #{id}: #{Util.format_reason(reason)}"}
@@ -147,6 +162,9 @@ defmodule HueworksWeb.LightsLive.Actions do
       {:error, :scene_active_manual_adjustment_not_allowed} ->
         {:error, scene_active_manual_adjustment_message()}
 
+      {:error, {:invalid_area_id, _area_id}} ->
+        {:error, no_area_message("group", id)}
+
       {:error, reason} ->
         {:error, "ERROR group #{id}: #{Util.format_reason(reason)}"}
     end
@@ -164,6 +182,9 @@ defmodule HueworksWeb.LightsLive.Actions do
          status: "#{action_label(action)} light #{Util.display_name(light)}"
        }}
     else
+      {:error, {:invalid_area_id, _area_id}} ->
+        {:error, no_area_message("light", id)}
+
       {:error, reason} ->
         {:error, "ERROR light #{id}: #{Util.format_reason(reason)}"}
     end
@@ -185,12 +206,27 @@ defmodule HueworksWeb.LightsLive.Actions do
       [] ->
         {:error, "ERROR group #{id}: no_members"}
 
+      {:error, {:invalid_area_id, _area_id}} ->
+        {:error, no_area_message("group", id)}
+
       {:error, reason} ->
         {:error, "ERROR group #{id}: #{Util.format_reason(reason)}"}
     end
   end
 
   def dispatch(type, id, _action), do: {:error, "ERROR #{type} #{id}: unsupported"}
+
+  # A level sent to a target that is off switches it on (BH-SCN-5), so the card shows the
+  # target on at once when the committed state says so. A brightness of 0 wakes nothing.
+  defp level_attrs(attrs, light_ids) do
+    case ManualControl.committed_state(light_ids) do
+      %{power: :on} -> Map.put(attrs, :power, :on)
+      _other -> attrs
+    end
+  end
+
+  defp no_area_message(type, id),
+    do: "ERROR #{type} #{id}: not in an Area. Assign it to an Area to control it."
 
   def toggle("light", id, light_state) do
     with {:ok, light} <- Entities.fetch_light(id) do

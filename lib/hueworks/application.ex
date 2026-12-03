@@ -15,6 +15,7 @@ defmodule Hueworks.Application do
     safe_children = [
       Hueworks.Repo,
       {Phoenix.PubSub, name: Hueworks.PubSub},
+      Hueworks.Mqtt.ConnectionSupervisor,
       HueworksApp.Cache.Store,
       Hueworks.HomeAssistant.TokenProvider,
       Hueworks.Control.State,

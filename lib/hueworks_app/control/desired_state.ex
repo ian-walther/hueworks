@@ -72,7 +72,7 @@ defmodule Hueworks.Control.DesiredState do
 
   @spec get(entity_type(), entity_id()) :: attrs_map() | nil
   def get(type, id) do
-    case :ets.lookup(@table, {type, id}) do
+    case lookup(@table, {type, id}) do
       [{_key, state}] -> state
       [] -> nil
     end
@@ -85,14 +85,14 @@ defmodule Hueworks.Control.DesiredState do
 
   @spec revision(entity_type(), entity_id()) :: non_neg_integer()
   def revision(type, id) do
-    case :ets.lookup(@revision_table, {type, id}) do
+    case lookup(@revision_table, {type, id}) do
       [{_key, revision}] -> revision
       [] -> 0
     end
   end
 
   def updated_at(type, id) do
-    case :ets.lookup(@updated_at_table, {type, id}) do
+    case lookup(@updated_at_table, {type, id}) do
       [{_key, timestamp}] -> timestamp
       [] -> nil
     end
@@ -230,4 +230,10 @@ defmodule Hueworks.Control.DesiredState do
 
   defp maybe_put_diff(acc, _key, delta) when delta == %{}, do: acc
   defp maybe_put_diff(acc, key, delta), do: Map.put(acc, key, delta)
+
+  # The tables exist only while the owning process is alive; a reader that runs while it is
+  # down or restarting gets a miss instead of an `ArgumentError`.
+  defp lookup(table, key) do
+    if :ets.whereis(table) == :undefined, do: [], else: :ets.lookup(table, key)
+  end
 end

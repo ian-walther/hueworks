@@ -4,12 +4,14 @@ defmodule HueworksWeb.ControlLive do
   import HueworksWeb.Notices
 
   alias Hueworks.ActiveScenes
+  alias Hueworks.DomainEvents
   alias Hueworks.Groups
   alias Hueworks.Groups.Topology
   alias Hueworks.Lights
   alias Hueworks.Lights.ManualControl
   alias Hueworks.Areas
   alias Hueworks.Scenes
+  alias Hueworks.Schemas.Scene
   alias Hueworks.Util
   alias HueworksWeb.LightsLive.Actions
   alias HueworksWeb.LightsLive.DisplayState
@@ -23,6 +25,7 @@ defmodule HueworksWeb.ControlLive do
     if connected?(socket) do
       Phoenix.PubSub.subscribe(Hueworks.PubSub, "control_state")
       Phoenix.PubSub.subscribe(Hueworks.PubSub, ActiveScenes.topic())
+      Phoenix.PubSub.subscribe(Hueworks.PubSub, DomainEvents.topic())
     end
 
     {:ok,
@@ -46,6 +49,7 @@ defmodule HueworksWeb.ControlLive do
       {:noreply,
        socket
        |> assign(active_scene_by_area: active_scene_by_area())
+       |> assign_manual_lock()
        |> close_selected_light_if_locked()}
     else
       _ -> {:noreply, socket}
@@ -68,6 +72,16 @@ defmodule HueworksWeb.ControlLive do
     else
       [] ->
         {:noreply, put_notice(socket, :error, "No lights in area")}
+
+      # Every light the page listed for the Area has left it (the Area was deleted in
+      # another tab, or its lights moved), so none was switched.
+      {:error, {:invalid_area_id, _area_id}} ->
+        {:noreply,
+         put_notice(
+           socket,
+           :error,
+           "Area not switched: its lights are no longer in an Area. Reload the page."
+         )}
 
       {:error, reason} ->
         {:noreply, put_notice(socket, :error, "ERROR area: #{Util.format_reason(reason)}")}
@@ -97,7 +111,7 @@ defmodule HueworksWeb.ControlLive do
   def handle_event("open_light_control", %{"id" => id}, socket) do
     with light_id when is_integer(light_id) <- Util.parse_id(id),
          %{} = light <- Enum.find(socket.assigns.lights, &(&1.id == light_id)),
-         false <- manual_adjustment_locked?(socket.assigns, light) do
+         false <- manual_adjustment_locked?(socket.assigns, :light, light) do
       {:noreply, assign(socket, selected_control_target: {:light, light.id})}
     else
       true ->
@@ -116,7 +130,7 @@ defmodule HueworksWeb.ControlLive do
   def handle_event("open_group_control", %{"id" => id}, socket) do
     with group_id when is_integer(group_id) <- Util.parse_id(id),
          %{} = group <- Enum.find(socket.assigns.groups, &(&1.id == group_id)),
-         false <- manual_adjustment_locked?(socket.assigns, group) do
+         false <- manual_adjustment_locked?(socket.assigns, :group, group) do
       {:noreply, assign(socket, selected_control_target: {:group, group.id})}
     else
       true ->
@@ -143,7 +157,7 @@ defmodule HueworksWeb.ControlLive do
         with target_id when is_integer(target_id) <- Util.parse_id(id),
              target_type <- control_target_type(type),
              %{} = target <- control_target(socket.assigns, target_type, target_id),
-             false <- manual_adjustment_locked?(socket.assigns, target),
+             false <- manual_adjustment_locked?(socket.assigns, target_type, target),
              {:ok, result} <- Actions.dispatch(type, id, action) do
           {:noreply,
            socket
@@ -199,6 +213,25 @@ defmodule HueworksWeb.ControlLive do
        active_scene_by_area:
          put_active_scene(socket.assigns.active_scene_by_area, area_id, scene_id)
      )
+     |> assign_manual_lock()
+     |> close_selected_light_if_locked()}
+  end
+
+  # A scene saved or deleted elsewhere changes an Area's scene list, and a scene saved while
+  # it is active changes which lights it covers. Only the Areas, their models, and the level
+  # lock are rebuilt; the light and group state the page shows (optimistic values included)
+  # and the expanded groups stay as they are, and the open control closes only if it is now
+  # locked.
+  def handle_info({event, %Scene{}}, socket) when event in [:scene_saved, :scene_deleted] do
+    areas = Areas.list_areas_with_children()
+
+    {:noreply,
+     socket
+     |> assign(
+       areas: areas,
+       area_models: area_models(areas, socket.assigns.groups, socket.assigns.lights)
+     )
+     |> assign_manual_lock()
      |> close_selected_light_if_locked()}
   end
 
@@ -344,7 +377,7 @@ defmodule HueworksWeb.ControlLive do
                     expanded_group_keys={@expanded_group_keys}
                     group_state={@group_state}
                     light_state={@light_state}
-                    active_scene_by_area={@active_scene_by_area}
+                    manual_lock={@manual_lock}
                   />
 
                   <.light_row
@@ -352,7 +385,7 @@ defmodule HueworksWeb.ControlLive do
                     light_id={light_id}
                     lights={area_model.lights}
                     light_state={@light_state}
-                    active_scene_by_area={@active_scene_by_area}
+                    manual_lock={@manual_lock}
                   />
 
                   <%= if area_model.topology.nodes == [] and area_model.topology.ungrouped_light_ids == [] do %>
@@ -389,8 +422,9 @@ defmodule HueworksWeb.ControlLive do
           ),
         control_available?:
           not Presentation.manual_adjustment_locked?(
-            assigns.active_scene_by_area,
-            assigns.node.group.area_id
+            assigns.manual_lock,
+            :group,
+            assigns.node.group_id
           ),
         expandable?: group_node_expandable?(assigns.node)
       )
@@ -447,7 +481,7 @@ defmodule HueworksWeb.ControlLive do
           expanded_group_keys={@expanded_group_keys}
           group_state={@group_state}
           light_state={@light_state}
-          active_scene_by_area={@active_scene_by_area}
+          manual_lock={@manual_lock}
         />
 
         <div class="hw-group-node-lights">
@@ -458,7 +492,7 @@ defmodule HueworksWeb.ControlLive do
             light_id={light_id}
             lights={@lights}
             light_state={@light_state}
-            active_scene_by_area={@active_scene_by_area}
+            manual_lock={@manual_lock}
           />
         </div>
       </div>
@@ -478,8 +512,9 @@ defmodule HueworksWeb.ControlLive do
         control_available?:
           assigns.light &&
             not Presentation.manual_adjustment_locked?(
-              assigns.active_scene_by_area,
-              assigns.light.area_id
+              assigns.manual_lock,
+              :light,
+              assigns.light.id
             )
       )
 
@@ -557,6 +592,7 @@ defmodule HueworksWeb.ControlLive do
       groups: groups,
       lights: lights,
       active_scene_by_area: active_scene_by_area(),
+      manual_lock: manual_lock(groups, lights),
       group_state: DisplayState.build_group_state(groups),
       light_state: DisplayState.build_light_state(lights),
       verification_mode?: Hueworks.RuntimeIO.disabled?()
@@ -564,12 +600,18 @@ defmodule HueworksWeb.ControlLive do
   end
 
   defp area_models(areas, groups, lights) do
+    light_areas =
+      groups
+      |> Enum.flat_map(& &1.light_ids)
+      |> Kernel.++(Enum.map(lights, & &1.id))
+      |> Lights.area_ids_by_light()
+
     Enum.map(areas, fn area ->
       area_groups = Enum.filter(groups, &(&1.area_id == area.id))
       area_lights = Enum.filter(lights, &(&1.area_id == area.id))
       visible_light_ids = MapSet.new(Enum.map(area_lights, & &1.id))
 
-      control_light_ids =
+      topology_light_ids =
         area_groups
         |> Enum.flat_map(& &1.light_ids)
         |> Kernel.++(MapSet.to_list(visible_light_ids))
@@ -580,10 +622,13 @@ defmodule HueworksWeb.ControlLive do
         scenes: Enum.sort_by(area.scenes, &String.downcase(display_name(&1))),
         groups: area_groups,
         lights: area_lights,
-        control_light_ids: control_light_ids,
+        # "All On" and "All Off" switch the lights whose own Area this is, including a
+        # disabled member of one of its groups. Members placed in other Areas belong to
+        # those Areas' controls.
+        control_light_ids: Enum.filter(topology_light_ids, &(light_areas[&1] == area.id)),
         topology:
           area_groups
-          |> Topology.presentation_tree(control_light_ids)
+          |> Topology.presentation_tree(topology_light_ids)
           |> filter_topology_lights(visible_light_ids)
       }
     end)
@@ -639,6 +684,19 @@ defmodule HueworksWeb.ControlLive do
     Enum.find(area_models, &(&1.area.id == area_id))
   end
 
+  # The lights and groups whose level controls the active scenes lock: a light its own
+  # Area's active scene covers, and a group whose placed members are all covered.
+  defp manual_lock(groups, lights) do
+    ManualControl.scene_owned_ids(
+      Enum.map(lights, & &1.id),
+      Map.new(groups, &{&1.id, &1.light_ids})
+    )
+  end
+
+  defp assign_manual_lock(socket) do
+    assign(socket, manual_lock: manual_lock(socket.assigns.groups, socket.assigns.lights))
+  end
+
   defp active_scene_by_area do
     ActiveScenes.list_active_scenes()
     |> Map.new(fn active_scene -> {active_scene.area_id, active_scene.scene_id} end)
@@ -685,8 +743,8 @@ defmodule HueworksWeb.ControlLive do
       nil ->
         socket
 
-      %{target: target} ->
-        if manual_adjustment_locked?(socket.assigns, target) do
+      %{type: type, target: target} ->
+        if manual_adjustment_locked?(socket.assigns, type, target) do
           assign(socket, selected_control_target: nil)
         else
           socket
@@ -728,8 +786,8 @@ defmodule HueworksWeb.ControlLive do
   defp state_map_for_type(assigns, :light), do: assigns.light_state
   defp state_map_for_type(assigns, :group), do: assigns.group_state
 
-  defp manual_adjustment_locked?(assigns, target) do
-    Presentation.manual_adjustment_locked?(assigns.active_scene_by_area, target.area_id)
+  defp manual_adjustment_locked?(assigns, type, target) do
+    Presentation.manual_adjustment_locked?(assigns.manual_lock, type, target.id)
   end
 
   defp power_button_class(state_map, id) do

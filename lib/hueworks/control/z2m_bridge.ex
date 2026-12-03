@@ -16,6 +16,9 @@ defmodule Hueworks.Control.Z2MBridge do
       nil ->
         {:error, :bridge_not_found}
 
+      %Bridge{enabled: false} ->
+        {:error, :bridge_disabled}
+
       %Bridge{} = bridge ->
         {:ok, Z2MConfig.for_bridge(bridge)}
     end

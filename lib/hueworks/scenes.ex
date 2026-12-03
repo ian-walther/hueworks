@@ -71,10 +71,38 @@ defmodule Hueworks.Scenes do
   @spec get_scene(term()) :: struct() | nil
   def get_scene(id), do: Repo.get(Scene, id)
 
+  @doc "Whether a scene of the Area shows `name` (its `display_name`, else its `name`)."
+  def shown_name_taken?(area_id, name) when is_binary(name) do
+    Repo.exists?(
+      from(s in Scene,
+        where:
+          s.area_id == ^area_id and
+            fragment("coalesce(?, ?)", s.display_name, s.name) == ^name
+      )
+    )
+  end
+
   @spec update_scene(struct(), map()) :: scene_result()
   def update_scene(scene, attrs) do
     Persistence.update(scene, attrs)
   end
+
+  @doc """
+  Creates a scene together with its components in one transaction. Answers
+  `{:error, %Ecto.Changeset{}}` for a refused scene row, or a `replace_scene_components/2`
+  reason for refused components; either way nothing is saved.
+  """
+  @spec create_scene_with_components(map(), list(map())) :: scene_result()
+  def create_scene_with_components(attrs, components),
+    do: Persistence.create_with_components(attrs, components)
+
+  @doc """
+  Updates a scene and replaces its components in one transaction, with the errors of
+  `create_scene_with_components/2`.
+  """
+  @spec update_scene_with_components(struct(), map(), list(map())) :: scene_result()
+  def update_scene_with_components(scene, attrs, components),
+    do: Persistence.update_with_components(scene, attrs, components)
 
   @spec delete_scene(struct()) :: scene_result()
   def delete_scene(scene) do
@@ -144,6 +172,8 @@ defmodule Hueworks.Scenes do
   def replace_scene_components(%Scene{} = scene, components) when is_list(components) do
     Components.replace(scene, components)
   end
+
+  defdelegate scene_component_light_ids(scene_id), to: Components, as: :light_ids
 
   defp activation_trace(scene, current_active, source) do
     %{

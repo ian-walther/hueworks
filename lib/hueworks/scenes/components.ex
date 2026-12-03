@@ -15,32 +15,72 @@ defmodule Hueworks.Scenes.Components do
     SceneComponentLight
   }
 
+  @doc """
+  Every light the scene's components hold a row for, whether or not the scene applies to
+  it (compare `Scenes.Active.scene_light_ids/1`).
+  """
+  def light_ids(scene_id) when is_integer(scene_id) do
+    Repo.all(
+      from(scl in SceneComponentLight,
+        join: sc in SceneComponent,
+        on: sc.id == scl.scene_component_id,
+        where: sc.scene_id == ^scene_id,
+        distinct: true,
+        select: scl.light_id
+      )
+    )
+  end
+
+  @doc """
+  Replaces a scene's components and their lights in one transaction.
+
+  Never raises on a bad component: it rolls back and answers `{:error, reason}`, where
+  `reason` is `:invalid_light_state`, `:invalid_color_targets`,
+  `{:presence_input_required, light_id}` (a Follow Presence light with no Presence Input),
+  `:stale_reference` (a light or Presence Input that no longer exists), or
+  `{:invalid_component, changeset}`.
+  """
   def replace(%Scene{} = scene, components) when is_list(components) do
     Repo.transaction(fn ->
+      components = keep_scene_area_lights(components, scene)
+
       Repo.delete_all(from(sc in SceneComponent, where: sc.scene_id == ^scene.id))
 
-      Enum.each(components, fn component ->
-        component
-        |> resolve_component_light_state()
-        |> case do
-          {:error, reason} ->
-            Repo.rollback(reason)
-
-          {:ok, resolved_light_state} ->
-            component
-            |> validate_component_targets(resolved_light_state.light_state)
-            |> case do
-              :ok ->
-                component
-                |> insert_scene_component(scene, resolved_light_state)
-                |> insert_scene_component_lights(component)
-
-              {:error, reason} ->
-                Repo.rollback(reason)
-            end
-        end
-      end)
+      Enum.each(components, &insert_component(&1, scene))
     end)
+  end
+
+  defp insert_component(component, scene) do
+    with {:ok, resolved_light_state} <- resolve_component_light_state(component),
+         :ok <- validate_component_targets(component, resolved_light_state.light_state),
+         {:ok, scene_component} <- insert_scene_component(component, scene, resolved_light_state),
+         :ok <- insert_scene_component_lights(scene_component, component) do
+      scene_component
+    else
+      {:error, reason} -> Repo.rollback(reason)
+    end
+  end
+
+  # A light that has moved to another Area is dropped from the scene on save, so a stale
+  # member left behind by the move is pruned the next time the editor saves. A light that
+  # no longer exists at all was deleted while the editor was open, which the editor reports.
+  defp keep_scene_area_lights(components, %Scene{area_id: area_id}) do
+    light_ids = components |> Enum.flat_map(&Map.get(&1, :light_ids, [])) |> Enum.uniq()
+
+    area_by_light_id =
+      from(l in Light, where: l.id in ^light_ids, select: {l.id, l.area_id})
+      |> Repo.all()
+      |> Map.new()
+
+    if Enum.all?(light_ids, &Map.has_key?(area_by_light_id, &1)) do
+      Enum.map(components, fn component ->
+        Map.update(component, :light_ids, [], fn ids ->
+          Enum.filter(ids, &(Map.get(area_by_light_id, &1) == area_id))
+        end)
+      end)
+    else
+      Repo.rollback(:stale_reference)
+    end
   end
 
   defp insert_scene_component(component, scene, resolved_light_state) do
@@ -52,13 +92,18 @@ defmodule Hueworks.Scenes.Components do
       embedded_manual_config: resolved_light_state.embedded_manual_config,
       metadata: %{}
     })
-    |> Repo.insert!()
+    |> insert()
+    |> case do
+      {:ok, scene_component} -> {:ok, scene_component}
+      {:error, %Ecto.Changeset{} = changeset} -> {:error, {:invalid_component, changeset}}
+      {:error, reason} -> {:error, reason}
+    end
   end
 
   defp insert_scene_component_lights(scene_component, component) do
     component
     |> Map.get(:light_ids, [])
-    |> Enum.each(fn light_id ->
+    |> Enum.reduce_while(:ok, fn light_id, :ok ->
       %SceneComponentLight{}
       |> SceneComponentLight.changeset(%{
         scene_component_id: scene_component.id,
@@ -66,10 +111,35 @@ defmodule Hueworks.Scenes.Components do
         default_power: default_power_for_light(component, light_id),
         presence_input_id: presence_input_for_light(component, light_id)
       })
-      |> Repo.insert!()
-    end)
+      |> insert()
+      |> case do
+        {:ok, _join} ->
+          {:cont, :ok}
 
-    scene_component
+        {:error, %Ecto.Changeset{} = changeset} ->
+          {:halt, {:error, component_light_error(changeset, light_id)}}
+
+        {:error, reason} ->
+          {:halt, {:error, reason}}
+      end
+    end)
+  end
+
+  defp component_light_error(%Ecto.Changeset{errors: errors} = changeset, light_id) do
+    if Keyword.has_key?(errors, :presence_input_id) do
+      {:presence_input_required, light_id}
+    else
+      {:invalid_component, changeset}
+    end
+  end
+
+  # SQLite names no constraint in a foreign-key violation, so the changeset cannot catch
+  # it and the insert raises: a light or Presence Input the editor still shows was deleted
+  # in another tab.
+  defp insert(changeset) do
+    Repo.insert(changeset)
+  rescue
+    Ecto.ConstraintError -> {:error, :stale_reference}
   end
 
   def effective_light_state(component) when is_map(component) do
@@ -147,25 +217,22 @@ defmodule Hueworks.Scenes.Components do
   end
 
   defp validate_component_targets(component, %LightState{type: :manual, config: config}) do
-    if manual_color_mode?(config) and component_has_non_color_lights?(component) do
-      {:error, :invalid_color_targets}
-    else
+    if color_targets_allowed?(config, Map.get(component, :light_ids, [])) do
       :ok
+    else
+      {:error, :invalid_color_targets}
     end
   end
 
   defp validate_component_targets(_component, _light_state), do: :ok
 
-  defp component_has_non_color_lights?(component) do
-    component
-    |> Map.get(:light_ids, [])
-    |> then(fn light_ids ->
-      Repo.exists?(
-        from(l in Light,
-          where: l.id in ^light_ids and l.supports_color != true
-        )
-      )
-    end)
+  @doc """
+  Whether a manual state with `config` may target `light_ids`: a color state may target
+  only lights that support color.
+  """
+  def color_targets_allowed?(config, light_ids) when is_list(light_ids) do
+    not (manual_color_mode?(config) and
+           Repo.exists?(from(l in Light, where: l.id in ^light_ids and l.supports_color != true)))
   end
 
   defp manual_color_mode?(config) when is_map(config) do
