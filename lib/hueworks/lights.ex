@@ -5,11 +5,11 @@ defmodule Hueworks.Lights do
 
   import Ecto.Query, only: [from: 2]
 
+  alias Hueworks.EntitySettings
   alias Hueworks.ForeignKeys
-  alias Hueworks.HomeAssistant.Export, as: HomeAssistantExport
-  alias Hueworks.HomeKit
   alias Hueworks.Kelvin
   alias Hueworks.Util
+  alias Hueworks.Schemas.ExtendedWarmProfile
   alias Hueworks.Schemas.Group
   alias Hueworks.Schemas.GroupLight
   alias Hueworks.Schemas.Light
@@ -45,6 +45,7 @@ defmodule Hueworks.Lights do
     |> maybe_filter_linked(include_linked)
     |> maybe_filter_enabled(include_disabled)
     |> Repo.all()
+    |> Repo.preload(:extended_warm_profile)
   end
 
   def list_link_targets(%Light{id: light_id}) do
@@ -55,47 +56,38 @@ defmodule Hueworks.Lights do
     |> Repo.all()
   end
 
-  def get_light(id), do: Repo.get(Light, id)
+  def get_light(id), do: Light |> Repo.get(id) |> Repo.preload(:extended_warm_profile)
 
-  def update_display_name(light, attrs) when is_map(attrs) do
+  def update_settings(%Light{} = light, attrs) when is_map(attrs) do
     attrs =
       attrs
-      |> Map.update(:display_name, nil, &Util.normalize_display_name/1)
+      |> Map.replace_lazy(:display_name, &Util.normalize_display_name/1)
       |> normalize_canonical_light_attr()
-      |> normalize_kelvin_attrs()
 
-    case update_light(light, attrs) do
-      {:ok, updated} ->
-        HomeAssistantExport.refresh_light(updated.id)
-        HomeKit.reload()
-        {:ok, updated}
-
-      other ->
-        other
-    end
-  end
-
-  def update_display_name(light, display_name) do
-    update_display_name(light, %{display_name: display_name})
+    EntitySettings.update(light, fn current ->
+      with {:ok, updated} <- update_light(current, attrs) do
+        {:ok, updated, %{light_ids: [updated.id], group_ids: []}}
+      end
+    end)
   end
 
   def update_link(%Light{} = light, canonical_light_id) do
-    update_display_name(light, %{canonical_light_id: canonical_light_id})
+    update_settings(light, %{canonical_light_id: canonical_light_id})
   end
 
   defp update_light(%Light{} = light, attrs) do
     with :ok <- validate_canonical_link(light, attrs) do
       light
       |> Light.changeset(attrs)
-      |> ForeignKeys.write([{:area_id, Area}, {:canonical_light_id, Light}], &Repo.update/1)
+      |> ForeignKeys.write(
+        [
+          {:area_id, Area},
+          {:canonical_light_id, Light},
+          {:extended_warm_profile_id, ExtendedWarmProfile}
+        ],
+        &Repo.update/1
+      )
     end
-  end
-
-  defp normalize_kelvin_attrs(attrs) do
-    attrs
-    |> Map.update(:actual_min_kelvin, nil, &Util.normalize_kelvin/1)
-    |> Map.update(:actual_max_kelvin, nil, &Util.normalize_kelvin/1)
-    |> Map.update(:extended_min_kelvin, nil, &Util.normalize_kelvin/1)
   end
 
   defp normalize_canonical_light_attr(attrs) do

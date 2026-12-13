@@ -57,6 +57,14 @@ defmodule Hueworks.Control.ImportRefreshTest do
     refute_receive {:started, 1, _}, 30
   end
 
+  test "calibration does not schedule import hydration or restart a subscription" do
+    owner = self()
+    server = runtime(fn id -> send(owner, {:unexpected_refresh, id}) end)
+    DomainEvents.bridge_calibration_changed(1)
+    assert ImportRefresh.status(1, server) == nil
+    refute_receive {:unexpected_refresh, 1}
+  end
+
   test "a timeout kills the old task before retrying" do
     owner = self()
 

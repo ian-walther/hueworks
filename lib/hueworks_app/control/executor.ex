@@ -18,7 +18,7 @@ defmodule Hueworks.Control.Executor do
   alias Hueworks.Control.DispatchReceipt
   alias Hueworks.Control.Executor.Convergence
   alias Hueworks.Control.Executor.Trace
-  alias Hueworks.Control.{DesiredState, Operation, TransitionPolicy}
+  alias Hueworks.Control.{DesiredState, DispatchTarget, Operation, TransitionPolicy}
   alias Hueworks.Control.Group, as: ControlGroup
   alias Hueworks.Control.Light, as: ControlLight
   alias Hueworks.Repo
@@ -163,7 +163,7 @@ defmodule Hueworks.Control.Executor do
   end
 
   @impl true
-  def handle_info({ref, {:dispatch_result, _result, _completed_ms} = reply}, state)
+  def handle_info({ref, {:dispatch_result, _result, _started_ms, _completed_ms} = reply}, state)
       when is_reference(ref) do
     {:noreply, handle_dispatch_message({ref, reply}, state)}
   end
@@ -306,8 +306,8 @@ defmodule Hueworks.Control.Executor do
 
         cond do
           MapSet.member?(targets_acc, target) ->
-            {[Map.fetch!(incoming_by_target, target) | actions_acc],
-             MapSet.delete(targets_acc, target)}
+            replacement = replace_action(existing, Map.fetch!(incoming_by_target, target))
+            {[replacement | actions_acc], MapSet.delete(targets_acc, target)}
 
           true ->
             {[existing | actions_acc], targets_acc}
@@ -324,6 +324,17 @@ defmodule Hueworks.Control.Executor do
     |> Kernel.++(appended_actions)
     |> Enum.reduce(:queue.new(), &:queue.in/2)
   end
+
+  # A delayed ordinary plan for the same revision must not clear a pending
+  # calibration resend. Its logical Kelvin does not describe the wire color.
+  defp replace_action(
+         %{operation: %{origin: :recalibration}, desired_revisions: revisions} = pending,
+         %{desired_revisions: revisions} = incoming
+       ) do
+    if Map.has_key?(incoming, :force_dispatch_light_ids), do: incoming, else: pending
+  end
+
+  defp replace_action(_pending, incoming), do: incoming
 
   defp action_target(action), do: {Map.get(action, :type), Map.get(action, :id)}
 
@@ -422,31 +433,7 @@ defmodule Hueworks.Control.Executor do
                    worked}
 
                 {:action, action} ->
-                  if DesiredState.action_current?(action) do
-                    state_acc =
-                      state_acc
-                      |> start_dispatch(bridge_id, action, updated_queue, now)
-                      |> maybe_await_dispatch(bridge_id, mode)
-
-                    {state_acc, true}
-                  else
-                    # The actions still queued were planned from intent at least as new as
-                    # this one: its replan covers only the lights none of them covers, and
-                    # never takes the place of a queued action.
-                    covered = updated_queue |> :queue.to_list() |> covered_light_ids()
-
-                    recovery_actions =
-                      Convergence.stale_recovery_actions(
-                        action,
-                        with_in_flight_revisions(state_acc),
-                        covered
-                      )
-
-                    refreshed_queue = append_unqueued_targets(updated_queue, recovery_actions)
-
-                    {%{state_acc | queues: Map.put(state_acc.queues, bridge_id, refreshed_queue)},
-                     true}
-                  end
+                  {dispatch_or_replan(state_acc, action, updated_queue, now, mode), true}
               end
           end
         end
@@ -455,23 +442,49 @@ defmodule Hueworks.Control.Executor do
     {state, had_work, any_pending?(state)}
   end
 
+  defp dispatch_or_replan(state, %{bridge_id: bridge_id} = action, queue, now, mode) do
+    if DesiredState.action_current?(action) do
+      state
+      |> start_dispatch(bridge_id, action, queue, now)
+      |> maybe_await_dispatch(bridge_id, mode)
+    else
+      replan(state, action, queue)
+    end
+  end
+
+  defp replan(state, action, queue) do
+    covered = queue |> :queue.to_list() |> covered_light_ids()
+
+    recovery =
+      Convergence.stale_recovery_actions(action, with_in_flight_revisions(state), covered)
+
+    updated = append_unqueued_targets(queue, recovery)
+    %{state | queues: Map.put(state.queues, action.bridge_id, updated)}
+  end
+
   defp any_pending?(state) do
     Enum.any?(state.queues, fn {_bridge_id, queue} -> not :queue.is_empty(queue) end)
   end
 
-  # The queue without the action is stored and the attempt recorded at send time: pacing
-  # clocks start when a request is sent and count refused requests. The task runs only the
-  # dispatch function and reads the completion time as soon as it returns.
+  # Each bridge owns a single worker slot. A rejected projection consumes no
+  # attempt or pacing budget; retries start with the original unsent action.
   defp start_dispatch(state, bridge_id, action, updated_queue, now) do
-    Trace.log_dispatch_start(action, now, :queue.len(updated_queue))
-
     dispatch_fun = state.dispatch_fun
     now_fn = state.now_fn
+    remaining = :queue.len(updated_queue)
 
     task =
       Task.Supervisor.async_nolink(state.task_supervisor, fn ->
-        result = dispatch_fun.(action)
-        {:dispatch_result, result, now_fn.(:millisecond)}
+        case DispatchTarget.prepare(action) do
+          {:ok, prepared} ->
+            sent_ms = now_fn.(:millisecond)
+            Trace.log_dispatch_start(action, sent_ms, remaining)
+            result = dispatch_fun.(prepared)
+            {:dispatch_result, result, sent_ms, now_fn.(:millisecond)}
+
+          :replan ->
+            {:dispatch_result, :replan, nil, now_fn.(:millisecond)}
+        end
       end)
 
     timer =
@@ -484,7 +497,6 @@ defmodule Hueworks.Control.Executor do
     entry = %{ref: task.ref, pid: task.pid, action: action, started_ms: now, timer: timer}
 
     %{state | queues: Map.put(state.queues, bridge_id, updated_queue)}
-    |> record_attempt(bridge_id, action, now)
     |> Map.put(:in_flight, Map.put(state.in_flight, bridge_id, entry))
   end
 
@@ -503,7 +515,7 @@ defmodule Hueworks.Control.Executor do
     %{ref: ref} = Map.fetch!(state.in_flight, bridge_id)
 
     receive do
-      {^ref, {:dispatch_result, _result, _completed_ms} = reply} ->
+      {^ref, {:dispatch_result, _result, _started_ms, _completed_ms} = reply} ->
         handle_dispatch_message({ref, reply}, state)
 
       {:DOWN, ^ref, :process, _pid, _reason} = message ->
@@ -516,14 +528,14 @@ defmodule Hueworks.Control.Executor do
 
   # Messages for a request that is no longer in flight (a late reply after a timeout, a
   # timer that fired as the result arrived) are ignored.
-  defp handle_dispatch_message({ref, {:dispatch_result, result, completed_ms}}, state) do
+  defp handle_dispatch_message({ref, {:dispatch_result, result, sent_ms, completed_ms}}, state) do
     case in_flight_bridge(state, ref) do
       nil ->
         state
 
       bridge_id ->
         Process.demonitor(ref, [:flush])
-        finish_dispatch(state, bridge_id, result, completed_ms)
+        finish_dispatch(state, bridge_id, result, completed_ms, sent_ms)
     end
   end
 
@@ -575,45 +587,58 @@ defmodule Hueworks.Control.Executor do
   # into the queue as it stands now, with the backoff counted from the send, unless an
   # action for the same target was accepted during the flight: that one carries intent at
   # least as new.
-  defp finish_dispatch(state, bridge_id, result, completed_ms) do
-    %{action: action, started_ms: started_ms, timer: timer} =
+  defp finish_dispatch(state, bridge_id, result, completed_ms, sent_ms \\ nil) do
+    %{action: action, started_ms: worker_started_ms, timer: timer} =
       Map.fetch!(state.in_flight, bridge_id)
 
     Process.cancel_timer(timer)
-    Trace.log_dispatch_end(action, result, started_ms, completed_ms)
-
-    state =
-      case normalize_dispatch_result(result) do
-        {:ok, receipt} ->
-          state = Convergence.register_dispatch(action, receipt, completed_ms, state)
-
-          %{
-            state
-            | dispatched_revisions: mark_dispatched(state.dispatched_revisions, action)
-          }
-
-        {:error, reason} ->
-          queue = Map.get(state.queues, bridge_id, :queue.new())
-
-          queue =
-            cond do
-              permanent_failure?(reason) ->
-                log_rejected(action, reason)
-                queue
-
-              target_queued?(queue, action) ->
-                queue
-
-              true ->
-                requeue_action(queue, action, started_ms, state)
-            end
-
-          %{state | queues: Map.put(state.queues, bridge_id, queue)}
-      end
 
     state = %{state | in_flight: Map.delete(state.in_flight, bridge_id)}
+
+    state =
+      if result == :replan do
+        replan(state, action, Map.fetch!(state.queues, bridge_id))
+      else
+        started_ms = sent_ms || worker_started_ms
+        Trace.log_dispatch_end(action, result, started_ms, completed_ms)
+
+        state
+        |> record_attempt(bridge_id, action, started_ms)
+        |> complete_attempt(action, result, started_ms, completed_ms)
+      end
+
     state = if any_pending?(state), do: ensure_timer(state), else: state
     reply_stats_waiters(state)
+  end
+
+  defp complete_attempt(state, %{bridge_id: bridge_id} = action, result, started_ms, completed_ms) do
+    case normalize_dispatch_result(result) do
+      {:ok, receipt} ->
+        state = Convergence.register_dispatch(action, receipt, completed_ms, state)
+
+        %{
+          state
+          | dispatched_revisions: mark_dispatched(state.dispatched_revisions, action)
+        }
+
+      {:error, reason} ->
+        queue = Map.get(state.queues, bridge_id, :queue.new())
+
+        queue =
+          cond do
+            permanent_failure?(reason) ->
+              log_rejected(action, reason)
+              queue
+
+            target_queued?(queue, action) ->
+              queue
+
+            true ->
+              requeue_action(queue, action, started_ms, state)
+          end
+
+        %{state | queues: Map.put(state.queues, bridge_id, queue)}
+    end
   end
 
   defp target_queued?(queue, action) do
@@ -732,7 +757,9 @@ defmodule Hueworks.Control.Executor do
   defp dispatch_action(%{type: :light, id: id, desired: desired} = action) do
     apply_opts = Map.get(action, :apply_opts, %{})
 
-    case Repo.get(LightSchema, id) do
+    case Map.get_lazy(action, :dispatch_entity, fn ->
+           LightSchema |> Repo.get(id) |> Repo.preload(:extended_warm_profile)
+         end) do
       nil ->
         :ok
 
@@ -744,7 +771,9 @@ defmodule Hueworks.Control.Executor do
   defp dispatch_action(%{type: :group, id: id, desired: desired} = action) do
     apply_opts = Map.get(action, :apply_opts, %{})
 
-    case Repo.get(GroupSchema, id) do
+    case Map.get_lazy(action, :dispatch_entity, fn ->
+           GroupSchema |> Repo.get(id) |> Repo.preload(:extended_warm_profile)
+         end) do
       nil ->
         :ok
 

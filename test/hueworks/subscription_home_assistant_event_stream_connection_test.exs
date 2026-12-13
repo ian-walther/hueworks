@@ -1,8 +1,10 @@
 defmodule Hueworks.Subscription.HomeAssistantEventStream.ConnectionTest do
   use Hueworks.DataCase, async: false
 
-  alias Hueworks.Control.{DesiredState, HomeAssistantPayload, State}
+  alias Hueworks.Control.{DesiredState, State}
   alias Hueworks.ActiveScenes
+  import Hueworks.ExtendedWarmFixtures, only: [insert_warm_profile!: 0]
+  alias Hueworks.Kelvin
   alias Hueworks.Repo
 
   alias Hueworks.Schemas.{
@@ -96,6 +98,8 @@ defmodule Hueworks.Subscription.HomeAssistantEventStream.ConnectionTest do
         enabled: true
       })
 
+    profile = insert_warm_profile!()
+
     light =
       Repo.insert!(%Light{
         name: "Cabinet",
@@ -106,12 +110,14 @@ defmodule Hueworks.Subscription.HomeAssistantEventStream.ConnectionTest do
         supports_temp: true,
         reported_min_kelvin: 2000,
         reported_max_kelvin: 6500,
+        supports_color: true,
         actual_min_kelvin: 2700,
         actual_max_kelvin: 6500,
-        extended_kelvin_range: true
+        extended_warm_profile_id: profile.id
       })
+      |> Repo.preload(:extended_warm_profile)
 
-    {x, y} = HomeAssistantPayload.extended_xy(2000)
+    {x, y} = Kelvin.extended_xy(light, 2000)
 
     state = %{
       bridge: bridge,
@@ -239,6 +245,47 @@ defmodule Hueworks.Subscription.HomeAssistantEventStream.ConnectionTest do
 
     assert {:ok, connected_state} = Connection.handle_connect(:conn, state)
     assert Map.fetch!(connected_state.lights, light.source_id).id == light.id
+  end
+
+  test "an HA stream decodes a hidden member's first echo with the edited profile" do
+    bridge =
+      insert_bridge!(%{
+        type: :ha,
+        name: "HA",
+        host: "ha-strip",
+        credentials: %{"token" => "token"}
+      })
+
+    profile = insert_warm_profile!()
+
+    group =
+      Repo.insert!(%Group{bridge_id: bridge.id, source: :ha, name: "All", source_id: "light.all"})
+
+    strip =
+      Repo.insert!(%Light{
+        bridge_id: bridge.id,
+        source: :ha,
+        name: "A",
+        source_id: "light.a",
+        supports_temp: true,
+        supports_color: true,
+        extended_warm_profile_id: profile.id,
+        enabled: false
+      })
+
+    Repo.insert!(%Hueworks.Schemas.GroupLight{group_id: group.id, light_id: strip.id})
+    {:ok, connected} = Connection.handle_connect(nil, ha_state(bridge))
+    assert Map.has_key?(connected.lights, strip.source_id)
+    {:ok, edited} = Hueworks.ExtendedWarmProfiles.update_profile(profile, %{bend: -0.02})
+    {x, y} = Kelvin.ExtendedWarm.xy(edited, 2300)
+
+    event =
+      state_changed_payload(strip.source_id, %{
+        "attributes" => %{"color_mode" => "xy", "xy_color" => [x, y]}
+      })
+
+    assert {:ok, _} = Connection.handle_frame({:text, Jason.encode!(event)}, connected)
+    assert %{kelvin: 2300} = State.get(:light, strip.id)
   end
 
   test "auth_required replies with auth payload and auth_ok subscribes to state_changed then call_service" do
@@ -556,6 +603,101 @@ defmodule Hueworks.Subscription.HomeAssistantEventStream.ConnectionTest do
     assert State.get(:light, physically_off.id) == %{power: :off}
     assert State.get(:light, desired_on.id) == %{power: :off}
     assert State.get(:group, group.id) == %{power: :on, brightness: 50, kelvin: 2500}
+  end
+
+  test "a profiled HA group decodes its own white without inventing member observations" do
+    area = Repo.insert!(%Area{name: "Kitchen"})
+
+    bridge =
+      insert_bridge!(%{
+        type: :ha,
+        name: "HA",
+        host: "10.0.0.84",
+        credentials: %{"token" => "token"},
+        enabled: true
+      })
+
+    profile = insert_warm_profile!()
+
+    member_attrs = %{
+      supports_color: true,
+      source: :ha,
+      bridge_id: bridge.id,
+      area_id: area.id,
+      supports_temp: true,
+      reported_min_kelvin: 2000,
+      reported_max_kelvin: 6500
+    }
+
+    profiled =
+      %Light{}
+      |> Light.changeset(
+        Map.merge(member_attrs, %{
+          name: "Strip",
+          source_id: "light.strip",
+          extended_warm_profile_id: profile.id
+        })
+      )
+      |> Repo.insert!()
+      |> Repo.preload(:extended_warm_profile)
+
+    native =
+      %Light{}
+      |> Light.changeset(Map.merge(member_attrs, %{name: "Lamp", source_id: "light.lamp"}))
+      |> Repo.insert!()
+      |> Repo.preload(:extended_warm_profile)
+
+    group =
+      Repo.insert!(%Group{
+        name: "Kitchen Group",
+        source: :ha,
+        source_id: "light.kitchen_group",
+        bridge_id: bridge.id,
+        area_id: area.id,
+        supports_temp: true,
+        supports_color: true,
+        extended_warm_profile_id: profile.id,
+        metadata: %{"members" => [profiled.source_id, native.source_id]}
+      })
+      |> Repo.preload(:extended_warm_profile)
+
+    {x, y} = Kelvin.extended_xy(profiled, 2200)
+
+    state = %{
+      bridge: bridge,
+      token: "token",
+      next_id: 1,
+      pending_subscriptions: [],
+      lights: %{profiled.source_id => profiled, native.source_id => native},
+      groups: %{group.source_id => group},
+      group_members: %{group.source_id => [profiled.id, native.id]}
+    }
+
+    payload = %{
+      "type" => "event",
+      "event" => %{
+        "event_type" => "state_changed",
+        "data" => %{
+          "entity_id" => group.source_id,
+          "new_state" => %{
+            "state" => "on",
+            "attributes" => %{"xy_color" => [x, y], "color_temp" => 500}
+          }
+        }
+      }
+    }
+
+    assert {:ok, ^state} = Connection.handle_frame({:text, Jason.encode!(payload)}, state)
+
+    assert State.get(:group, group.id) == %{power: :on, kelvin: 2200}
+    assert State.get(:light, profiled.id) == nil
+    assert State.get(:light, native.id) == nil
+
+    for {light, expected_kelvin} <- [{profiled, 2200}, {native, 2000}] do
+      event = put_in(payload, ["event", "data", "entity_id"], light.source_id)
+      assert {:ok, ^state} = Connection.handle_frame({:text, Jason.encode!(event)}, state)
+      assert State.get(:light, light.id) == %{power: :on, kelvin: expected_kelvin}
+    end
   end
 
   test "invalid json frames are ignored" do

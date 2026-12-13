@@ -183,7 +183,7 @@ defmodule Hueworks.ConfigBootSettingsBugHuntTest do
       })
 
     assert {:error, changeset} =
-             Hueworks.Lights.update_display_name(light, %{area_id: gone_area.id})
+             Hueworks.Lights.update_settings(light, %{area_id: gone_area.id})
 
     assert {"area_id", "does not exist"} in Hueworks.Util.changeset_errors(changeset)
 
@@ -198,7 +198,7 @@ defmodule Hueworks.ConfigBootSettingsBugHuntTest do
       })
 
     assert {:error, changeset} =
-             Hueworks.Groups.update_display_name(group, %{area_id: gone_area.id})
+             Hueworks.Groups.update_settings(group, %{area_id: gone_area.id})
 
     assert {"area_id", "does not exist"} in Hueworks.Util.changeset_errors(changeset)
 

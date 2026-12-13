@@ -24,8 +24,7 @@ defmodule Hueworks.BridgeEncodingBugHuntTest do
     reported_max_kelvin: 6667,
     actual_min_kelvin: nil,
     actual_max_kelvin: nil,
-    extended_min_kelvin: nil,
-    extended_kelvin_range: false
+    extended_warm_profile: nil
   }
 
   # The calibrated extended profile used throughout the existing Kelvin tests: the light
@@ -41,8 +40,7 @@ defmodule Hueworks.BridgeEncodingBugHuntTest do
     reported_max_kelvin: 6329,
     actual_min_kelvin: 2700,
     actual_max_kelvin: 6500,
-    extended_min_kelvin: nil,
-    extended_kelvin_range: true
+    extended_warm_profile: Hueworks.Kelvin.ExtendedWarm.defaults()
   }
 
   test "a Z2M light sent to its reported maximum Kelvin converges once the bridge echoes the command" do
@@ -59,7 +57,11 @@ defmodule Hueworks.BridgeEncodingBugHuntTest do
   # temperature to mixed color happens at the lamp's own reported minimum when that is above
   # 2700 K. Below it the lamp has said its color-temperature mode cannot go.
   test "an extended-range light is not sent a color temperature below its reported minimum" do
-    extended = %{@z2m_default_range_light | supports_color: true, extended_kelvin_range: true}
+    extended = %{
+      @z2m_default_range_light
+      | supports_color: true,
+        extended_warm_profile: Hueworks.Kelvin.ExtendedWarm.defaults()
+    }
 
     payload = fn light, kelvin ->
       Z2MPayload.action_payload({:set_state, %{power: :on, kelvin: kelvin}}, light)
@@ -77,7 +79,10 @@ defmodule Hueworks.BridgeEncodingBugHuntTest do
 
     below = payload.(high_minimum, 2800)
     refute Map.has_key?(below, "color_temp"), "2800 K was sent as #{inspect(below)}"
-    assert %{"color" => %{"x" => _x, "y" => _y}} = below
+    assert %{"color" => %{"x" => x, "y" => y}} = below
+    echo = %{"color_mode" => "xy", "color" => %{"x" => x, "y" => y}}
+    assert %{kelvin: 2800} = StateParser.z2m_state(echo, high_minimum)
+    assert high_minimum.extended_warm_profile.crossover_kelvin == 2700
   end
 
   test "Hue transitiontime stays within the bridge's 16-bit decisecond field for long fades" do
@@ -301,7 +306,13 @@ defmodule Hueworks.BridgeEncodingBugHuntDataTest do
         credentials: %{"base_topic" => "zigbee2mqtt", "broker_port" => 1883}
       })
 
-    calibration = %{actual_min_kelvin: 2700, actual_max_kelvin: 6500, extended_kelvin_range: true}
+    profile = Hueworks.ExtendedWarmFixtures.insert_warm_profile!()
+
+    calibration = %{
+      actual_min_kelvin: 2700,
+      actual_max_kelvin: 6500,
+      extended_warm_profile_id: profile.id
+    }
 
     # Two calibrated members in their own Area, and a group over them whose reported range
     # is aggregated from the members, as the importer materializes it.
@@ -350,7 +361,8 @@ defmodule Hueworks.BridgeEncodingBugHuntDataTest do
         Repo.insert!(%GroupLight{group_id: group.id, light_id: light.id})
       end
 
-      {area, members, group}
+      {area, Repo.preload(members, :extended_warm_profile),
+       Repo.preload(group, :extended_warm_profile)}
     end
 
     operation = Operation.new(transition_policy: TransitionPolicy.new(0, :none))

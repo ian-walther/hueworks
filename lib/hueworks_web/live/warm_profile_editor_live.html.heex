@@ -1,0 +1,173 @@
+<HueworksWeb.ConfigComponents.page
+  active={:warm_profiles}
+  title={@page_title}
+  subtitle="Extended warm range"
+  breadcrumbs={[
+    %{label: "Config", to: "/config"},
+    %{label: "Warm Profiles", to: "/config/warm-profiles"},
+    %{label: @page_title}
+  ]}
+  flash={@flash}
+>
+  <:actions>
+    <a
+      id="warm-profile-back"
+      class="hw-button"
+      href="/config/warm-profiles"
+      data-confirm={if @dirty, do: "You have unsaved changes. Leaving will discard them."}
+    >
+      Back to warm profiles
+    </a>
+  </:actions>
+
+  <section class="hw-panel">
+    <%= cond do %>
+      <% is_nil(@profile.id) -> %>
+        <div id="warm-profile-scope" class="hw-callout">
+          <p>
+            Adjust the starting colors and check the curve samples below. After saving,
+            assign this profile to a light or group on the Lights page.
+          </p>
+        </div>
+      <% @assignments.lights == [] and @assignments.groups == [] -> %>
+        <p id="warm-profile-scope" class="hw-callout">
+          <strong>Not assigned.</strong> Assign this profile from Lights.
+        </p>
+      <% true -> %>
+        <div id="warm-profile-scope" class="hw-callout hw-callout-warning">
+          <p>
+            <strong><%= usage_label(@assignments) %>.</strong>
+            Saving changes every one of them: <%= assignment_names(@assignments) %>.
+            Lights that are on are re-sent their current temperature when its color changes.
+          </p>
+          <p>To tune one fixture separately, duplicate this profile and assign the copy.</p>
+        </div>
+    <% end %>
+
+    <div :if={@profile.id} class="hw-actions">
+      <button id="warm-profile-duplicate" type="button" class="hw-button" phx-click="duplicate"
+        data-confirm={if @dirty, do: "Duplicate the saved version and discard your unsaved changes?"}>
+        Duplicate saved version
+      </button>
+    </div>
+
+    <div :if={@stale} class="hw-callout hw-callout-warning" role="alert">
+      <p>The profile or its assignments changed in another window. Nothing was saved.</p>
+      <button type="button" class="hw-button" id="warm-profile-reload" phx-click="reload">
+        Discard draft and reload
+      </button>
+    </div>
+
+    <form id="warm-profile-form" class="hw-form" phx-change="update_form" phx-submit="save">
+      <label class="hw-field-label" for="warm_profile_name">Name</label>
+      <input
+        id="warm_profile_name"
+        name="profile[name]"
+        type="text"
+        class="hw-field-input"
+        autocomplete="off"
+        value={@params["name"]}
+      />
+
+      <h3>Kelvin band</h3>
+      <div class="hw-form-grid">
+        <div class="hw-field-group">
+          <label class="hw-field-label" for="warm_profile_min_kelvin">Warmest Kelvin</label>
+          <input
+            id="warm_profile_min_kelvin"
+            name="profile[min_kelvin]"
+            type="number"
+            inputmode="numeric"
+            class="hw-field-input"
+            value={@params["min_kelvin"]}
+          />
+          <p class="hw-field-help">The start of the simulated band. Warmer native whites stay available.</p>
+        </div>
+        <div class="hw-field-group">
+          <label class="hw-field-label" for="warm_profile_crossover_kelvin">Crossover Kelvin</label>
+          <input
+            id="warm_profile_crossover_kelvin"
+            name="profile[crossover_kelvin]"
+            type="number"
+            inputmode="numeric"
+            class="hw-field-input"
+            value={@params["crossover_kelvin"]}
+          />
+          <p class="hw-field-help">The light's native color temperature from here up; this curve's color below it.</p>
+        </div>
+      </div>
+
+      <h3>Warm-end color</h3>
+      <.coordinates endpoint="warm" params={@params} />
+      <p class="hw-field-help">CIE xy sent at the warmest Kelvin.</p>
+
+      <h3>Crossover color</h3>
+      <.coordinates endpoint="crossover" params={@params} />
+      <p class="hw-field-help">
+        CIE xy the curve reaches just below the crossover. Adjusting it reshapes the upper band
+        and leaves the warm end unchanged. Higher y leans green; lower y leans pink.
+      </p>
+
+      <label class="hw-field-label" for="warm_profile_bend">Mid-band bend</label>
+      <input id="warm_profile_bend" name="profile[bend]" type="number" step="any" class="hw-field-input hw-field-4" value={@params["bend"]} />
+      <p class="hw-field-help">
+        Added to y at the middle of the band, tapering to zero at both ends. Positive leans green,
+        negative leans pink.
+      </p>
+
+      <h3>Curve samples</h3>
+      <%= if @samples == [] do %>
+        <p class="hw-muted">Fix the values above to preview the curve.</p>
+      <% else %>
+        <div class="hw-curve-table-wrap">
+          <table id="warm-profile-samples" class="hw-curve-table">
+            <thead>
+              <tr>
+                <th scope="col">Kelvin</th>
+                <th scope="col">x</th>
+                <th scope="col">y</th>
+                <th :if={hd(@samples).saved} scope="col">Saved</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr :for={sample <- @samples}>
+                <td><%= sample.kelvin %>K</td>
+                <td><%= elem(sample.xy, 0) %></td>
+                <td><%= elem(sample.xy, 1) %></td>
+                <td :if={sample.saved}>
+                  <%= case sample.saved do %>
+                    <% :native -> %>native
+                    <% :below_band -> %>below range
+                    <% {x, y} -> %><%= x %>, <%= y %>
+                  <% end %>
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      <% end %>
+      <p class="hw-field-help">
+        Profile preview before fitting to individual devices. Check the result on your fixture.
+      </p>
+      <p :for={note <- @fit_notes} class="hw-field-help"><%= note %></p>
+
+      <div :if={(@submitted or @dirty) and not @changeset.valid?} class="hw-error" role="alert">
+        <p :for={message <- error_messages(@changeset)}><%= message %></p>
+      </div>
+
+      <div class="hw-form-actions">
+        <button
+          id="warm-profile-revert"
+          type="button"
+          class="hw-button hw-button-off"
+          phx-click="revert"
+          disabled={!@dirty}
+          data-confirm={if @dirty, do: "Revert and discard unsaved changes?"}
+        >
+          Revert
+        </button>
+        <button id="warm-profile-save" disabled={@stale} type="submit" class="hw-button hw-button-on">Save</button>
+      </div>
+    </form>
+  </section>
+</HueworksWeb.ConfigComponents.page>

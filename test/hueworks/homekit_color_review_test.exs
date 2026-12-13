@@ -237,6 +237,27 @@ defmodule Hueworks.HomeKitColorReviewTest do
     assert %{kelvin: 2000} = DesiredState.get(:light, light.id)
   end
 
+  test "temperature writes reach an extended-warm profile's band down to HomeKit's 2000K floor",
+       %{bridge: bridge, light: light} do
+    bridge |> Ecto.Changeset.change(type: :z2m, credentials: %{}) |> Repo.update!()
+    profile = Hueworks.ExtendedWarmFixtures.insert_warm_profile!(1800, 2700)
+
+    light =
+      light
+      |> Ecto.Changeset.change(
+        source: :z2m,
+        reported_min_kelvin: 2700,
+        reported_max_kelvin: 6500,
+        extended_warm_profile_id: profile.id
+      )
+      |> Repo.update!()
+
+    :ok = write(light, :color_temperature, 500)
+    :ok = Writer.flush()
+
+    assert %{kelvin: 2000} = DesiredState.get(:light, light.id)
+  end
+
   test "adding color capability preserves a group's existing temperature characteristic ID", %{
     area: area,
     bridge: bridge,

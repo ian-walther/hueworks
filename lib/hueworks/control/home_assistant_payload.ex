@@ -33,13 +33,8 @@ defmodule Hueworks.Control.HomeAssistantPayload do
             is_nil(kelvin) ->
               payload
 
-            Kelvin.extended_low_kelvin?(entity, kelvin) ->
-              {x, y} = extended_xy(entity, kelvin)
-              Map.put(payload, "xy_color", [x, y])
-
             true ->
-              kelvin = Kelvin.map_for_control(entity, kelvin)
-              Map.put(payload, "color_temp_kelvin", round(kelvin))
+              put_temperature(payload, Kelvin.temperature_command(entity, kelvin))
           end
 
         {"turn_on", with_transition(payload, opts)}
@@ -64,11 +59,10 @@ defmodule Hueworks.Control.HomeAssistantPayload do
     |> then(fn pct -> round(pct / 100 * 255) end)
   end
 
-  def extended_xy(kelvin), do: extended_xy(%{extended_kelvin_range: true}, kelvin)
+  defp put_temperature(payload, {:xy, x, y}), do: Map.put(payload, "xy_color", [x, y])
 
-  def extended_xy(entity, kelvin) do
-    Kelvin.extended_xy(entity, kelvin)
-  end
+  defp put_temperature(payload, {:kelvin, kelvin}),
+    do: Map.put(payload, "color_temp_kelvin", round(kelvin))
 
   defp with_transition(payload, opts) do
     case Transition.seconds(opts) do

@@ -2,7 +2,6 @@ defmodule HueworksWeb.LightsLive.StateUpdates do
   @moduledoc false
 
   alias HueworksWeb.LightsLive.Actions.Result
-  alias HueworksWeb.LightsLive.DisplayState
 
   def apply_action_result(assigns, %Result{
         target_type: :light,
@@ -11,7 +10,7 @@ defmodule HueworksWeb.LightsLive.StateUpdates do
         status: status
       }) do
     %{
-      light_state: merge_light_state(assigns.light_state, id, attrs),
+      light_state: Map.update(assigns.light_state, id, attrs, &Map.merge(&1, attrs)),
       status: status
     }
   end
@@ -23,22 +22,17 @@ defmodule HueworksWeb.LightsLive.StateUpdates do
         status: status
       }) do
     %{
-      group_state: merge_group_state(assigns.group_state, id, attrs),
+      group_state: Map.update(assigns.group_state, id, attrs, &Map.merge(&1, attrs)),
       status: status
     }
   end
 
   def replace_control_state(assigns, :light, id, state) when is_integer(id) and is_map(state) do
-    replaced_state =
-      assigns.light_state
-      |> Map.get(id, %{})
-      |> DisplayState.replace_light(light_for_id(assigns.lights, id), state)
-
-    %{light_state: Map.put(assigns.light_state, id, replaced_state)}
+    %{light_state: Map.put(assigns.light_state, id, state)}
   end
 
   def replace_control_state(assigns, :group, id, state) when is_integer(id) and is_map(state) do
-    %{group_state: Map.update(assigns.group_state, id, state, &DisplayState.replace(&1, state))}
+    %{group_state: Map.put(assigns.group_state, id, state)}
   end
 
   def put_active_scene(assigns, area_id, scene_id) when is_integer(area_id) do
@@ -51,19 +45,5 @@ defmodule HueworksWeb.LightsLive.StateUpdates do
       end
 
     %{active_scene_by_area: active_scene_by_area}
-  end
-
-  defp merge_light_state(light_state, light_id, attrs)
-       when is_integer(light_id) and is_map(attrs) do
-    Map.update(light_state, light_id, attrs, &DisplayState.merge(&1, attrs))
-  end
-
-  defp merge_group_state(group_state, group_id, attrs)
-       when is_integer(group_id) and is_map(attrs) do
-    Map.update(group_state, group_id, attrs, &DisplayState.merge(&1, attrs))
-  end
-
-  defp light_for_id(lights, id) do
-    Enum.find(lights, &(&1.id == id))
   end
 end

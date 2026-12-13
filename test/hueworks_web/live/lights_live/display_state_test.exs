@@ -8,8 +8,7 @@ defmodule HueworksWeb.LightsLive.DisplayStateTest do
     light = %{
       id: 42,
       reported_min_kelvin: 2000,
-      reported_max_kelvin: 4000,
-      extended_kelvin_range: false
+      reported_max_kelvin: 4000
     }
 
     assert DisplayState.build_light_state([light]) == %{

@@ -64,7 +64,7 @@ defmodule Hueworks.Api do
   def area(_id), do: {:error, :not_found}
 
   def light(id) when is_integer(id) do
-    case Repo.get(Light, id) do
+    case Light |> Repo.get(id) |> Repo.preload(:extended_warm_profile) do
       nil -> {:error, :not_found}
       light -> {:ok, light_projection(light)}
     end
@@ -73,7 +73,7 @@ defmodule Hueworks.Api do
   def light(_id), do: {:error, :not_found}
 
   def group(id) when is_integer(id) do
-    case Repo.get(Group, id) do
+    case Group |> Repo.get(id) |> Repo.preload(:extended_warm_profile) do
       nil -> {:error, :not_found}
       group -> {:ok, group_projection(group)}
     end
@@ -260,7 +260,12 @@ defmodule Hueworks.Api do
   end
 
   defp preload_area(area) do
-    Repo.preload(area, [:groups, :lights, :scenes, :presence_inputs])
+    Repo.preload(area, [
+      :scenes,
+      :presence_inputs,
+      groups: :extended_warm_profile,
+      lights: :extended_warm_profile
+    ])
   end
 
   defp active_scene_for_area(area_id, scenes \\ [])
@@ -451,6 +456,7 @@ defmodule Hueworks.Api do
   defp lights_by_ids(light_ids) do
     from(light in Light, where: light.id in ^light_ids)
     |> Repo.all()
+    |> Repo.preload(:extended_warm_profile)
     |> Enum.map(&light_projection/1)
     |> sort_by_name()
   end
@@ -477,8 +483,24 @@ defmodule Hueworks.Api do
     %{
       supports_color: entity.supports_color == true,
       supports_temp: entity.supports_temp == true,
-      kelvin_range: kelvin_range
+      kelvin_range: kelvin_range,
+      extended_warm: extended_warm(entity)
     }
+  end
+
+  defp extended_warm(entity) do
+    case Kelvin.extended_warm_profile(entity) do
+      nil ->
+        nil
+
+      profile ->
+        %{
+          "profile_id" => profile.id,
+          "profile" => profile.name,
+          "min" => profile.min_kelvin,
+          "crossover" => profile.crossover_kelvin
+        }
+    end
   end
 
   defp exports(entity) do

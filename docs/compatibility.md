@@ -43,6 +43,11 @@
 - Multi-channel devices (multi-gang dimmers, multi-channel LED controllers) are not imported; the import review lists them under "Not imported". Importing each channel as its own light is not yet supported.
 - Broker discovery is not guaranteed; manual broker configuration remains authoritative.
 
+### Extended-Warm Profiles
+
+- Home Assistant and Zigbee2MQTT lights and groups with color and temperature support can use extended-warm profiles to simulate whites below their native range with color. Native Hue lights cannot yet.
+- The starting parameters preserve the warm curve to within one rounding step (0.000001 in xy). Actual color matching still needs visual confirmation on the fixture. See [Extended-Warm Profiles](extended-warm-profiles.md).
+
 ## Integrations
 
 ### Home Assistant MQTT Export

@@ -1,8 +1,13 @@
 defmodule Hueworks.Kelvin do
   @moduledoc """
-  Kelvin mapping helpers for translating between reported and actual ranges.
+  Kelvin helpers for an entity's effective range, its normal-white calibration
+  (actual versus reported range), and the extended-warm band its profile adds
+  below native white.
+
+  Entities carry their profile as the `extended_warm_profile` association or key.
   """
 
+  alias Hueworks.Kelvin.ExtendedWarm
   alias Hueworks.Util
 
   def mapping_supported?(entity) do
@@ -10,69 +15,113 @@ defmodule Hueworks.Kelvin do
     source in [:ha, "ha", :z2m, "z2m"]
   end
 
-  def derive_range(entity) do
-    min_kelvin =
-      get_field(entity, :actual_min_kelvin) ||
-        get_field(entity, :reported_min_kelvin)
-
-    max_kelvin =
-      get_field(entity, :actual_max_kelvin) ||
-        get_field(entity, :reported_max_kelvin)
-
-    {min_kelvin, max_kelvin} =
-      cond do
-        is_number(min_kelvin) and is_number(max_kelvin) ->
-          {round(min_kelvin), round(max_kelvin)}
-
-        true ->
-          case mired_range(entity) do
-            {min_mired, max_mired} when min_mired > 0 and max_mired > 0 ->
-              min_k = round(1_000_000 / max_mired)
-              max_k = round(1_000_000 / min_mired)
-              {min_k, max_k}
-
-            _ ->
-              {2000, 6500}
-          end
-      end
-
-    if extended_kelvin_range?(entity) do
-      {min(extended_min_kelvin(entity), min_kelvin), max_kelvin}
-    else
-      {min_kelvin, max_kelvin}
-    end
+  def profile_supported?(entity) do
+    mapping_supported?(entity) and profile_capabilities?(entity)
   end
 
-  def extended_range(entity) do
-    if extended_kelvin_range?(entity) do
-      min_kelvin = extended_min_kelvin(entity)
-      max_kelvin = extended_boundary_kelvin(entity)
+  defp profile_capabilities?(entity) do
+    get_field(entity, :supports_color, true) == true and
+      get_field(entity, :supports_temp, true) == true
+  end
 
-      if max_kelvin > min_kelvin do
-        {round(min_kelvin), round(max_kelvin)}
-      else
+  @doc """
+  The entity's effective profile, or nil. A light cannot switch to native
+  white below its own minimum. Stretch its curve to that minimum without
+  changing the profile shared with other devices.
+
+  Raises when the assigned profile is unloaded or has a different ID.
+  Falling back to native white would silently send the wrong command.
+  """
+  def extended_warm_profile(entity) when is_map(entity) do
+    case assigned_profile(entity) do
+      nil ->
         nil
-      end
-    else
-      nil
+
+      profile ->
+        # Capability loss suspends a saved assignment; it must not erase it.
+        if profile_capabilities?(entity) and
+             (is_nil(get_field(entity, :source)) or mapping_supported?(entity)) do
+          fit_profile(profile, entity)
+        end
     end
   end
 
-  def extended_min_kelvin(entity) do
-    get_field(entity, :extended_min_kelvin)
-    |> case do
-      value when is_number(value) -> round(value)
-      _ -> 2000
+  def extended_warm_profile(_entity), do: nil
+
+  def fit_profile(profile, entity) do
+    {floor, _} = native_range(entity)
+
+    profile
+    |> Map.take([:name, :id | Map.keys(ExtendedWarm.defaults())])
+    |> Map.put(:crossover_kelvin, max(floor, profile.crossover_kelvin))
+  end
+
+  defp assigned_profile(entity) do
+    profile = loaded_profile(get_field(entity, :extended_warm_profile))
+
+    case get_field(entity, :extended_warm_profile_id, :unbound) do
+      :unbound ->
+        profile
+
+      nil ->
+        nil
+
+      id ->
+        case profile do
+          %{id: ^id} ->
+            profile
+
+          _ ->
+            raise ArgumentError,
+                  "extended-warm profile #{id} is not loaded for entity #{inspect(get_field(entity, :id))}"
+        end
     end
   end
 
-  # A calibrated minimum wins. Otherwise color-temperature mode starts at 2700 K, or at
-  # the light's own reported minimum when that is higher.
-  def extended_boundary_kelvin(entity) do
-    case {get_field(entity, :actual_min_kelvin), get_field(entity, :reported_min_kelvin)} do
-      {actual, _reported} when is_number(actual) -> round(actual)
-      {_actual, reported} when is_number(reported) -> max(2700, round(reported))
-      _ -> 2700
+  defp loaded_profile(%{min_kelvin: _, crossover_kelvin: _} = profile), do: profile
+  defp loaded_profile(_value), do: nil
+
+  @doc "Temperature settings relevant to encoding and decoding, independent of profile identity."
+  def calibration(entity) do
+    profile = extended_warm_profile(entity)
+
+    {native_range(entity), reported_range(entity),
+     profile && Map.take(profile, Map.keys(ExtendedWarm.defaults()))}
+  end
+
+  @doc "The effective range: native white extended down to the profile's warmest Kelvin."
+  def derive_range(entity) do
+    {min_kelvin, max_kelvin} = native_range(entity)
+
+    case extended_warm_profile(entity) do
+      %{min_kelvin: extended_min} -> {min(extended_min, min_kelvin), max_kelvin}
+      nil -> {min_kelvin, max_kelvin}
+    end
+  end
+
+  @doc "The calibrated native-white range: actual over reported, then capabilities."
+  def native_range(entity) do
+    case calibrated_range(entity) do
+      {low, high} when low < high -> {low, high}
+      _ -> reported_range(entity)
+    end
+  end
+
+  @doc "An omitted calibration endpoint inherits the same endpoint used by the encoder."
+  def calibrated_range(entity) do
+    {low, high} = reported_range(entity)
+    {endpoint(entity, :actual_min_kelvin, low), endpoint(entity, :actual_max_kelvin, high)}
+  end
+
+  @doc "The `{warmest, crossover}` Kelvin band simulated with xy, or nil."
+  def extended_range(entity) do
+    case extended_warm_profile(entity) do
+      %{min_kelvin: min_kelvin, crossover_kelvin: crossover_kelvin}
+      when crossover_kelvin > min_kelvin ->
+        {min_kelvin, crossover_kelvin}
+
+      _ ->
+        nil
     end
   end
 
@@ -86,42 +135,19 @@ defmodule Hueworks.Kelvin do
   def extended_low_kelvin?(_entity, _kelvin), do: false
 
   def extended_xy(entity, kelvin) when is_number(kelvin) do
-    case extended_range(entity) do
-      {min_kelvin, max_kelvin} ->
-        kelvin = Util.clamp(kelvin, min_kelvin, max_kelvin)
-        t_base = extended_curve_base(kelvin, min_kelvin, max_kelvin)
-        t = min(1.0, t_base + 0.25 * (1.0 - t_base))
-        s = 4.0 * t * (1.0 - t)
-        x = 0.522 + (0.459 - 0.522) * t
-        y = 0.405 + (0.41 - 0.405) * t + 0.03 * s
-        {Float.round(x, 6), Float.round(y, 6)}
-
-      _ ->
-        nil
-    end
+    with %{} = profile <- extended_warm_profile(entity), do: ExtendedWarm.xy(profile, kelvin)
   end
 
   def extended_xy(_entity, _kelvin), do: nil
 
   def inverse_extended_xy(entity, x, y) when is_number(x) and is_number(y) do
-    case extended_range(entity) do
-      {min_kelvin, max_kelvin} ->
-        Enum.min_by(min_kelvin..max_kelvin, fn kelvin ->
-          case extended_xy(entity, kelvin) do
-            {px, py} -> :math.pow(px - x, 2) + :math.pow(py - y, 2)
-            _ -> :infinity
-          end
-        end)
-
-      _ ->
-        nil
-    end
+    with %{} = profile <- extended_warm_profile(entity), do: ExtendedWarm.kelvin(profile, x, y)
   end
 
   def inverse_extended_xy(_entity, _x, _y), do: nil
 
   # How far, in xy, a reported point may lie from the extended-white curve and still be
-  # read as one of its whites. The curve is about 0.05 long, adjacent Kelvin values sit
+  # read as one of its whites. The default curve is about 0.05 long, adjacent Kelvin values sit
   # about 0.0001 apart, Zigbee2MQTT rounds to 4 decimals, and saturated colors lie 0.1 or
   # more away. A warm color within this distance of the curve (an amber near the extended
   # minimum) still reads as a white; that is inherent to sending whites as xy.
@@ -144,41 +170,53 @@ defmodule Hueworks.Kelvin do
 
   def extended_xy_kelvin(_entity, _x, _y), do: nil
 
+  @doc """
+  How `kelvin` is commanded on this entity, independent of transport: `{:xy, x, y}`
+  inside its extended-warm band, otherwise `{:kelvin, k}` mapped from the actual to
+  the reported range. Entities with equal commands receive identical temperature
+  commands, so one may stand in for another; how each fixture renders it is not implied.
+  """
+  def temperature_command(entity, kelvin) when is_number(kelvin) do
+    case extended_low_kelvin?(entity, kelvin) && extended_xy(entity, kelvin) do
+      {x, y} -> {:xy, x, y}
+      _ -> {:kelvin, map_for_control(entity, kelvin)}
+    end
+  end
+
+  @doc "Compare the value actually transmitted. Z2M quantizes native white to whole mireds."
+  def wire_command(entity, kelvin, source \\ nil) do
+    case {source || get_field(entity, :source), temperature_command(entity, kelvin)} do
+      {z2m, {:kelvin, k}} when z2m in [:z2m, "z2m"] -> {:mired, mired_step(k)}
+      {_, command} -> command
+    end
+  end
+
   def map_extended_reported_floor(entity, kelvin) when is_number(kelvin) do
     reported_min = get_field(entity, :reported_min_kelvin)
-    logical_min = extended_min_kelvin(entity)
-    logical_max = extended_boundary_kelvin(entity)
 
-    cond do
-      not extended_kelvin_range?(entity) ->
-        nil
-
-      not is_number(reported_min) ->
-        nil
-
-      reported_min <= logical_min or reported_min >= logical_max ->
-        nil
-
-      kelvin > reported_min + 25 ->
-        nil
-
-      true ->
+    case extended_range(entity) do
+      {logical_min, logical_max}
+      when is_number(reported_min) and reported_min > logical_min and
+             reported_min < logical_max and kelvin <= reported_min + 25 ->
         ratio = (kelvin - reported_min) / (logical_max - reported_min)
         mapped = logical_min + ratio * (logical_max - logical_min)
         round(Util.clamp(mapped, logical_min, logical_max))
+
+      _ ->
+        nil
     end
   end
 
   def map_extended_reported_floor(_entity, _kelvin), do: nil
 
   def map_for_control(entity, kelvin) when is_number(kelvin) do
-    map_between_ranges_mired(kelvin, actual_range(entity), reported_range(entity))
+    convert(entity, kelvin, :control)
   end
 
   def map_for_control(_entity, kelvin), do: kelvin
 
   def map_from_event(entity, kelvin) when is_number(kelvin) do
-    map_between_ranges_mired(kelvin, reported_range(entity), actual_range(entity))
+    convert(entity, kelvin, :event)
   end
 
   def map_from_event(_entity, kelvin), do: kelvin
@@ -209,14 +247,26 @@ defmodule Hueworks.Kelvin do
     end
   end
 
+  defp convert(entity, value, direction) do
+    reported = reported_range(entity)
+    actual = calibrated_range(entity)
+
+    case {direction, actual} do
+      {_, ^reported} -> value
+      {:control, _} -> map_between_ranges_mired(value, actual, reported)
+      {:event, _} -> map_between_ranges_mired(value, reported, actual)
+    end
+  end
+
   defp map_between_ranges_mired(value, {from_min, from_max}, {to_min, to_max})
        when is_number(from_min) and is_number(from_max) and is_number(to_min) and
-              is_number(to_max) and from_max > from_min and to_max > to_min do
+              is_number(to_max) and from_min > 0 and to_min > 0 and from_max > from_min and
+              to_max > to_min do
     from_min_mired = kelvin_to_mired(from_max)
     from_max_mired = kelvin_to_mired(from_min)
     to_min_mired = kelvin_to_mired(to_max)
     to_max_mired = kelvin_to_mired(to_min)
-    value_mired = kelvin_to_mired(value)
+    value_mired = value |> Util.clamp(from_min, from_max) |> kelvin_to_mired()
 
     ratio = (value_mired - from_min_mired) / (from_max_mired - from_min_mired)
     mapped_mired = to_min_mired + ratio * (to_max_mired - to_min_mired)
@@ -231,12 +281,24 @@ defmodule Hueworks.Kelvin do
 
   defp map_between_ranges_mired(value, _from_range, _to_range), do: value
 
-  defp actual_range(entity) do
-    {get_field(entity, :actual_min_kelvin), get_field(entity, :actual_max_kelvin)}
+  defp reported_range(entity) do
+    {low, high} =
+      case mired_range(entity) do
+        {min_mired, max_mired} when min_mired > 0 and max_mired > 0 ->
+          {round(1_000_000 / max_mired), round(1_000_000 / min_mired)}
+
+        _ ->
+          {2000, 6500}
+      end
+
+    {endpoint(entity, :reported_min_kelvin, low), endpoint(entity, :reported_max_kelvin, high)}
   end
 
-  defp reported_range(entity) do
-    {get_field(entity, :reported_min_kelvin), get_field(entity, :reported_max_kelvin)}
+  defp endpoint(entity, key, fallback) do
+    case get_field(entity, key) do
+      value when is_number(value) and value >= 1 -> round(value)
+      _ -> fallback
+    end
   end
 
   defp mired_range(%{metadata: metadata}) when is_map(metadata) do
@@ -261,25 +323,18 @@ defmodule Hueworks.Kelvin do
 
   defp get_nested(_map, _key), do: nil
 
-  defp get_field(entity, key) when is_map(entity) do
-    Map.get(entity, key) || Map.get(entity, Atom.to_string(key))
+  defp get_field(entity, key, default \\ nil)
+
+  defp get_field(entity, key, default) when is_map(entity) do
+    case entity do
+      %{^key => value} -> value
+      _ -> Map.get(entity, Atom.to_string(key), default)
+    end
   end
 
-  defp get_field(_entity, _key), do: nil
+  defp get_field(_entity, _key, default), do: default
 
   defp kelvin_to_mired(kelvin) when is_number(kelvin) and kelvin > 0 do
     1_000_000 / kelvin
-  end
-
-  defp extended_curve_base(kelvin, min_kelvin, max_kelvin)
-       when is_number(kelvin) and is_number(min_kelvin) and is_number(max_kelvin) and
-              max_kelvin > min_kelvin do
-    (kelvin - min_kelvin) / (max_kelvin - min_kelvin)
-  end
-
-  defp extended_curve_base(_kelvin, _min_kelvin, _max_kelvin), do: 0.0
-
-  defp extended_kelvin_range?(entity) do
-    get_field(entity, :extended_kelvin_range) == true
   end
 end

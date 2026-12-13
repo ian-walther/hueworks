@@ -157,6 +157,7 @@ Rules:
 
 Rules:
 - Groups are optimization units for command planning and dispatch.
+- A group may stand in for its members only where it would send each member the same command. Compare temperature commands at the transport’s wire precision, not just desired state, so per-entity extended-warm profiles and calibrations cannot be bypassed; keep using groups wherever the commands match. Before dispatch, check the original membership, completeness, and effective intent against the same snapshot used to send. Never expand stale recovery to newly joined members.
 - Member lights are the source of truth for observation.
 - A group's state is the bridge's group report, refreshed from member reports, with member-light state as the fallback when the bridge has not reported the group.
 - Do not let group records become a second independent light-state model.
@@ -167,6 +168,7 @@ Rules:
 Rules:
 - Source/device-specific behavior belongs behind a profile or lower-level control boundary.
 - Device profiles may project logical intent into controllable intent, encode bridge commands, decode raw events, and decide practical desired-vs-observed equivalence.
+- An entity's extended-warm profile and normal-white calibration decide forward encoding, effective range, and readback together. Load the profile with the entity wherever those are computed; do not mistake an unloaded association for an unassigned profile. Suspend simulation if color or temperature capability is lost, keeping the assignment.
 - Hue floor clamping, brightness tolerance, non-temperature light behavior, low-end Z2M warm-white behavior, and Z2M crossover interpretation should not leak upward into scene or UI code.
 
 ### Debug At The Control Boundary

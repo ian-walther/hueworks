@@ -43,6 +43,8 @@ It imports devices from Hue, Caseta, Home Assistant, and Zigbee2MQTT, links them
   - Home Assistant scene mapping
 - `/config/integrations`
   - Home Assistant MQTT export, HomeKit, and local AI API
+- `/config/warm-profiles`
+  - reusable extended-warm color curves for Home Assistant and Zigbee2MQTT lights
 - `/control`
   - area-centered daily control, active scenes, and recursive light/group controls
 - `/lights`
@@ -51,6 +53,7 @@ It imports devices from Hue, Caseta, Home Assistant, and Zigbee2MQTT, links them
   - display name edits
   - link management
   - manual overrides
+  - extended-warm profile assignment
 - `/areas`
   - area CRUD
   - presence input management

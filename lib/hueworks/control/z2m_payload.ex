@@ -1,7 +1,6 @@
 defmodule Hueworks.Control.Z2MPayload do
   @moduledoc false
 
-  alias Hueworks.Control.HomeAssistantPayload
   alias Hueworks.Control.LightStateSemantics
   alias Hueworks.Control.Transition
   alias Hueworks.Kelvin
@@ -48,12 +47,6 @@ defmodule Hueworks.Control.Z2MPayload do
     |> then(fn pct -> round(pct / 100 * 254) end)
   end
 
-  def kelvin_to_mired(kelvin, entity) do
-    kelvin
-    |> then(&Kelvin.map_for_control(entity, &1))
-    |> then(fn value -> round(1_000_000 / value) end)
-  end
-
   defp maybe_put_brightness(payload, nil), do: payload
 
   defp maybe_put_brightness(payload, level) do
@@ -72,19 +65,11 @@ defmodule Hueworks.Control.Z2MPayload do
   defp maybe_put_color_temp(%{"color" => _} = payload, _kelvin, _entity), do: payload
 
   defp maybe_put_color_temp(payload, kelvin, entity) do
-    if extended_low_kelvin?(entity, kelvin) do
-      {x, y} = HomeAssistantPayload.extended_xy(entity, kelvin)
-      Map.put(payload, "color", %{"x" => x, "y" => y})
-    else
-      Map.put(payload, "color_temp", kelvin_to_mired(kelvin, entity))
+    case Kelvin.wire_command(entity, kelvin, :z2m) do
+      {:xy, x, y} -> Map.put(payload, "color", %{"x" => x, "y" => y})
+      {:mired, mired} -> Map.put(payload, "color_temp", mired)
     end
   end
-
-  defp extended_low_kelvin?(entity, kelvin) when is_number(kelvin) do
-    Kelvin.extended_low_kelvin?(entity, kelvin)
-  end
-
-  defp extended_low_kelvin?(_entity, _kelvin), do: false
 
   defp with_transition(:ignore, _opts), do: :ignore
 

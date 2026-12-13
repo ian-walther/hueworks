@@ -3,6 +3,8 @@ defmodule Hueworks.Control.Z2MPayloadTest do
 
   alias Hueworks.Control.Z2MPayload
 
+  import Hueworks.ExtendedWarmFixtures
+
   test "set_state builds off payload" do
     assert Z2MPayload.action_payload({:set_state, %{power: :off, brightness: 30}}, %{}) == %{
              "state" => "OFF"
@@ -57,7 +59,7 @@ defmodule Hueworks.Control.Z2MPayloadTest do
   test "extended kelvin range uses color mode payload below 2700K" do
     entity = %{
       source: :z2m,
-      extended_kelvin_range: true,
+      extended_warm_profile: warm_profile(2000, 2200),
       actual_min_kelvin: 2200,
       actual_max_kelvin: 6500,
       reported_min_kelvin: 2200,
@@ -76,7 +78,7 @@ defmodule Hueworks.Control.Z2MPayloadTest do
   test "set_state uses color mode payload below 2700K when extended kelvin is enabled" do
     entity = %{
       source: :z2m,
-      extended_kelvin_range: true,
+      extended_warm_profile: warm_profile(2000, 2200),
       actual_min_kelvin: 2200,
       actual_max_kelvin: 6500,
       reported_min_kelvin: 2200,
@@ -93,7 +95,7 @@ defmodule Hueworks.Control.Z2MPayloadTest do
   test "z2m color_temp payload applies actual->reported mapping above extended range floor" do
     entity = %{
       source: :z2m,
-      extended_kelvin_range: true,
+      extended_warm_profile: warm_profile(2000, 2700),
       actual_min_kelvin: 2700,
       actual_max_kelvin: 6500,
       reported_min_kelvin: 2000,
@@ -109,7 +111,7 @@ defmodule Hueworks.Control.Z2MPayloadTest do
   test "set_state applies actual->reported mapping above extended range floor" do
     entity = %{
       source: :z2m,
-      extended_kelvin_range: true,
+      extended_warm_profile: warm_profile(2000, 2700),
       actual_min_kelvin: 2700,
       actual_max_kelvin: 6500,
       reported_min_kelvin: 2000,
@@ -138,8 +140,7 @@ defmodule Hueworks.Control.Z2MPayloadTest do
   test "extended kelvin range uses configured low-end floor instead of hardcoded 2700K" do
     entity = %{
       source: :z2m,
-      extended_kelvin_range: true,
-      extended_min_kelvin: 1800,
+      extended_warm_profile: warm_profile(1800, 3000),
       actual_min_kelvin: 3000,
       actual_max_kelvin: 6500,
       reported_min_kelvin: 2200,
@@ -154,5 +155,24 @@ defmodule Hueworks.Control.Z2MPayloadTest do
 
     assert is_number(high_payload["color_temp"])
     refute Map.has_key?(high_payload, "color")
+  end
+
+  test "a profile crossover above the native calibration sends xy up to the crossover" do
+    entity = %{
+      source: :z2m,
+      extended_warm_profile: warm_profile(2000, 2900),
+      actual_min_kelvin: 2700,
+      actual_max_kelvin: 6500,
+      reported_min_kelvin: 2000,
+      reported_max_kelvin: 6329
+    }
+
+    assert %{"color" => %{"x" => _, "y" => _}} =
+             Z2MPayload.action_payload({:set_state, %{kelvin: 2800}}, entity)
+
+    assert %{"color_temp" => mired} =
+             Z2MPayload.action_payload({:set_state, %{kelvin: 2900}}, entity)
+
+    assert mired > 442
   end
 end

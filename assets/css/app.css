@@ -2620,6 +2620,33 @@ body {
     var(--hw-glass-2);
 }
 
+/* Warm profile editor: sampled curve values. */
+.hw-curve-table-wrap {
+  overflow-x: auto;
+}
+
+.hw-curve-table {
+  width: 100%;
+  font-size: var(--hw-text-sm);
+  font-variant-numeric: tabular-nums;
+}
+
+.hw-curve-table th,
+.hw-curve-table td {
+  border-bottom: 1px solid var(--hw-line);
+  padding: var(--hw-space-2) var(--hw-space-3);
+  text-align: left;
+  white-space: nowrap;
+}
+
+.hw-curve-table th {
+  color: var(--hw-text-muted);
+  font-size: var(--hw-text-2xs);
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
 .hw-chart-card .hw-row-title {
   font-size: var(--hw-text-md);
 }

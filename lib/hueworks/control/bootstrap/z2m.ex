@@ -7,6 +7,7 @@ defmodule Hueworks.Control.Bootstrap.Z2M do
 
   alias Hueworks.Control.Bootstrap.Observations
   alias Hueworks.Control.GroupState
+  alias Hueworks.Control.Indexes
   alias Hueworks.Control.State
   alias Hueworks.Control.StateParser
   alias Hueworks.Control.Z2MConfig
@@ -34,6 +35,8 @@ defmodule Hueworks.Control.Bootstrap.Z2M do
     indexes = Z2MTopology.load_indexes(bridge.id)
 
     observations = %{
+      bridge_id: bridge.id,
+      version: indexes.index_version,
       lights: Observations.capture(:light, indexes.lights_by_source_id),
       groups: Observations.capture(:group, indexes.groups_by_source_id)
     }
@@ -188,6 +191,14 @@ defmodule Hueworks.Control.Bootstrap.Z2M do
   end
 
   defp apply_entity_state(entity_source_id, payload, indexes) do
+    if Indexes.version(indexes.bridge_id) == indexes.version do
+      apply_observation(entity_source_id, payload, indexes)
+    else
+      false
+    end
+  end
+
+  defp apply_observation(entity_source_id, payload, indexes) do
     case Map.get(indexes.lights, entity_source_id) do
       {%Light{} = light, _version} = entry ->
         update = StateParser.z2m_state(payload, light)

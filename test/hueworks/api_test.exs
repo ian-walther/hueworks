@@ -12,6 +12,51 @@ defmodule Hueworks.ApiTest do
     :ok
   end
 
+  test "light, group, and area projections report the extended-warm profile range" do
+    profile = Hueworks.ExtendedWarmFixtures.insert_warm_profile!(1800, 2700)
+    area = Repo.insert!(%Area{name: "Kitchen"})
+
+    bridge =
+      insert_bridge!(%{
+        type: :z2m,
+        name: "Z2M",
+        host: "api-z2m",
+        credentials: %{"broker_port" => 1883}
+      })
+
+    attrs = %{
+      source: :z2m,
+      bridge_id: bridge.id,
+      area_id: area.id,
+      supports_color: true,
+      supports_temp: true,
+      reported_min_kelvin: 2700,
+      reported_max_kelvin: 6500,
+      extended_warm_profile_id: profile.id
+    }
+
+    light = Repo.insert!(struct(Light, Map.merge(attrs, %{name: "Strip", source_id: "strip"})))
+    group = Repo.insert!(struct(Group, Map.merge(attrs, %{name: "Strips", source_id: "strips"})))
+
+    expected = %{
+      "profile_id" => profile.id,
+      "profile" => "Warm 1800-2700K",
+      "min" => 1800,
+      "crossover" => 2700
+    }
+
+    assert {:ok, %{capabilities: light_capabilities}} = Api.light(light.id)
+    assert light_capabilities.kelvin_range == %{"min" => 1800, "max" => 6500}
+    assert light_capabilities.extended_warm == expected
+
+    assert {:ok, %{capabilities: group_capabilities}} = Api.group(group.id)
+    assert group_capabilities.extended_warm == expected
+
+    assert {:ok, %{lights: [area_light], groups: [area_group]}} = Api.area(area.id)
+    assert area_light.capabilities.extended_warm == expected
+    assert area_group.capabilities.extended_warm == expected
+  end
+
   test "returns concise area, light, and group projections without persisted secrets" do
     fixture = fixture()
 
@@ -43,6 +88,7 @@ defmodule Hueworks.ApiTest do
     assert lamp.desired_state == %{"power" => "on", "brightness" => 70, "kelvin" => 2700}
     assert lamp.desired_revision == 1
     assert %{"min" => 2000, "max" => 6500} = lamp.capabilities.kelvin_range
+    assert lamp.capabilities.extended_warm == nil
     assert lamp.exports == %{"home_assistant" => "none", "homekit" => "none"}
     assert [%{id: linked_id, kind: "light"}] = lamp.canonical_dependents
     assert linked_id == fixture.linked_lamp.id

@@ -12,6 +12,7 @@ defmodule Hueworks.Control.Planner.Context do
     :operation,
     :transition_policy,
     area_lights: [],
+    lights_by_id: %{},
     desired_by_light: %{},
     desired_revisions_by_light: %{},
     physical_by_light: %{},
@@ -34,6 +35,7 @@ defmodule Hueworks.Control.Planner.Context do
       operation: operation,
       transition_policy: transition_policy(operation, opts),
       area_lights: area_lights,
+      lights_by_id: Map.new(area_lights, &{&1.id, &1}),
       desired_by_light: effective_desired_by_light(area_lights, desired_by_light),
       desired_revisions_by_light: Map.get(snapshot, :desired_revisions_by_light, %{}),
       physical_by_light: Map.get(snapshot, :physical_by_light, %{}),
@@ -49,14 +51,14 @@ defmodule Hueworks.Control.Planner.Context do
     }
   end
 
-  def bridge_for_light(%__MODULE__{area_lights: area_lights}, id) do
-    area_lights
-    |> Enum.find(&(&1.id == id))
-    |> case do
+  def bridge_for_light(context, id) do
+    case light(context, id) do
       nil -> nil
-      %{bridge_id: bridge_id} -> bridge_id
+      light -> light.bridge_id
     end
   end
+
+  def light(%__MODULE__{lights_by_id: lights_by_id}, id), do: Map.get(lights_by_id, id)
 
   def diff_light_ids(%__MODULE__{area_light_ids: area_light_ids}, diff) when is_map(diff) do
     diff

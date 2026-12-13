@@ -5,6 +5,8 @@ defmodule Hueworks.Control.PlannerTest do
   alias Hueworks.Control.Planner.Action
   alias Hueworks.Control.Planner.Context
   alias Hueworks.Control.{DesiredState, Operation, Planner, State, TransitionPolicy}
+  import Hueworks.ExtendedWarmFixtures, only: [warm_profile_attrs: 0]
+  alias Hueworks.ExtendedWarmProfiles
   alias Hueworks.Repo
   alias Hueworks.Schemas.{AppSetting, Group, GroupLight, Light, Area}
 
@@ -23,7 +25,10 @@ defmodule Hueworks.Control.PlannerTest do
   end
 
   test "planner action omits empty optional values" do
-    assert Action.light(1, 10, %{power: :on}, %{}, nil, nil) == %{
+    context = %Hueworks.Control.Planner.Context{area_id: 1}
+
+    assert Action.new({:light, 1}, 10, %{power: :on}, [1], %{}, context) == %{
+             area_id: 1,
              type: :light,
              id: 1,
              bridge_id: 10,
@@ -46,8 +51,7 @@ defmodule Hueworks.Control.PlannerTest do
               reported_min_kelvin: 2000,
               reported_max_kelvin: 6500,
               actual_min_kelvin: nil,
-              actual_max_kelvin: nil,
-              extended_kelvin_range: false
+              actual_max_kelvin: nil
             }
           ],
           desired_by_light: %{1 => %{power: :on, brightness: 75, x: 0.2, y: 0.3}},
@@ -191,8 +195,7 @@ defmodule Hueworks.Control.PlannerTest do
           reported_min_kelvin: 2000,
           reported_max_kelvin: 6500,
           actual_min_kelvin: nil,
-          actual_max_kelvin: nil,
-          extended_kelvin_range: false
+          actual_max_kelvin: nil
         },
         %{
           id: 2,
@@ -201,8 +204,7 @@ defmodule Hueworks.Control.PlannerTest do
           reported_min_kelvin: 2000,
           reported_max_kelvin: 6500,
           actual_min_kelvin: nil,
-          actual_max_kelvin: nil,
-          extended_kelvin_range: false
+          actual_max_kelvin: nil
         }
       ],
       desired_by_light: %{1 => desired, 2 => desired},
@@ -219,6 +221,149 @@ defmodule Hueworks.Control.PlannerTest do
              %{type: :group, id: 99, bridge_id: 10, desired: ^desired}
            ] = Planner.plan_snapshot(snapshot, diff)
   end
+
+  describe "groups stand in for members only when they command the same white" do
+    test "a group without the members' profile is skipped inside the extended-warm band" do
+      desired = %{power: :on, brightness: 50, kelvin: 2200}
+      snapshot = profile_snapshot(desired, profile_with_id(1), nil)
+
+      assert [%{type: :light, id: 1}, %{type: :light, id: 2}] =
+               snapshot |> Planner.plan_snapshot(snapshot_diff(desired)) |> Enum.sort_by(& &1.id)
+    end
+
+    test "a group with a different profile is skipped inside the extended-warm band" do
+      desired = %{power: :on, brightness: 50, kelvin: 2500}
+      tuned = %{profile_with_id(2) | crossover_x: 0.462, crossover_y: 0.418}
+      snapshot = profile_snapshot(desired, profile_with_id(1), tuned)
+
+      assert [%{type: :light, id: 1}, %{type: :light, id: 2}] =
+               snapshot |> Planner.plan_snapshot(snapshot_diff(desired)) |> Enum.sort_by(& &1.id)
+    end
+
+    test "a group sharing the members' profile still stands in inside the band" do
+      desired = %{power: :on, brightness: 50, kelvin: 2200}
+      snapshot = profile_snapshot(desired, profile_with_id(1), profile_with_id(1))
+
+      assert [%{type: :group, id: 99}] = Planner.plan_snapshot(snapshot, snapshot_diff(desired))
+    end
+
+    test "a mismatched group still stands in where both use native white" do
+      desired = %{power: :on, brightness: 50, kelvin: 3000}
+      snapshot = profile_snapshot(desired, profile_with_id(1), nil)
+
+      assert [%{type: :group, id: 99}] = Planner.plan_snapshot(snapshot, snapshot_diff(desired))
+    end
+
+    test "a mismatched group still stands in when no temperature is commanded" do
+      desired = %{power: :on, brightness: 50}
+      snapshot = profile_snapshot(desired, profile_with_id(1), nil)
+
+      assert [%{type: :group, id: 99}] = Planner.plan_snapshot(snapshot, snapshot_diff(desired))
+    end
+
+    test "a group without the members' normal-white calibration is skipped for native temperatures" do
+      desired = %{power: :on, brightness: 50, kelvin: 3000}
+      calibration = %{actual_min_kelvin: 2700, actual_max_kelvin: 6500}
+
+      snapshot =
+        profile_snapshot(desired, nil, nil)
+        |> Map.update!(:area_lights, fn lights ->
+          Enum.map(lights, &Map.merge(&1, calibration))
+        end)
+
+      assert [%{type: :light, id: 1}, %{type: :light, id: 2}] =
+               snapshot |> Planner.plan_snapshot(snapshot_diff(desired)) |> Enum.sort_by(& &1.id)
+    end
+
+    test "plan_area reads member and group profiles from the database" do
+      area = Repo.insert!(%Area{name: "Kitchen Profiles"})
+      bridge = insert_bridge!(%{name: "Z2M", type: :z2m, host: "z2m-profiles", credentials: %{}})
+
+      {:ok, profile} =
+        ExtendedWarmProfiles.create_profile(warm_profile_attrs())
+
+      strip_a =
+        insert_light(area, bridge, "Strip A",
+          source: :z2m,
+          supports_color: true,
+          profile: profile
+        )
+
+      strip_b =
+        insert_light(area, bridge, "Strip B",
+          source: :z2m,
+          supports_color: true,
+          profile: profile
+        )
+
+      group =
+        insert_group(area, bridge, "Strips",
+          source: :z2m,
+          supports_color: true,
+          supports_temp: true
+        )
+
+      insert_group_light(group, strip_a)
+      insert_group_light(group, strip_b)
+
+      desired = %{power: :on, brightness: 50, kelvin: 2200}
+      DesiredState.put(:light, strip_a.id, desired)
+      DesiredState.put(:light, strip_b.id, desired)
+      diff = %{{:light, strip_a.id} => desired, {:light, strip_b.id} => desired}
+
+      assert area.id |> Planner.plan_area(diff) |> Enum.map(& &1.type) == [:light, :light]
+
+      {:ok, _group} =
+        Hueworks.Groups.update_settings(group, %{extended_warm_profile_id: profile.id})
+
+      assert [%{type: :group, id: group_id}] = Planner.plan_area(area.id, diff)
+      assert group_id == group.id
+    end
+  end
+
+  defp profile_with_id(id) do
+    warm_profile_attrs()
+    |> Map.merge(%{id: id})
+  end
+
+  defp profile_snapshot(desired, light_profile, group_profile) do
+    light = fn id ->
+      %{
+        id: id,
+        bridge_id: 10,
+        supports_temp: true,
+        supports_color: true,
+        reported_min_kelvin: 2000,
+        reported_max_kelvin: 6500,
+        actual_min_kelvin: nil,
+        actual_max_kelvin: nil,
+        extended_warm_profile_id: light_profile && light_profile.id,
+        extended_warm_profile: light_profile
+      }
+    end
+
+    %{
+      area_id: 123,
+      area_lights: [light.(1), light.(2)],
+      desired_by_light: %{1 => desired, 2 => desired},
+      physical_by_light: %{1 => %{}, 2 => %{}},
+      group_memberships: [
+        %{
+          id: 99,
+          bridge_id: 10,
+          lights: MapSet.new([1, 2]),
+          reported_min_kelvin: 2000,
+          reported_max_kelvin: 6500,
+          actual_min_kelvin: nil,
+          actual_max_kelvin: nil,
+          extended_warm_profile_id: group_profile && group_profile.id,
+          extended_warm_profile: group_profile
+        }
+      ]
+    }
+  end
+
+  defp snapshot_diff(desired), do: %{{:light, 1} => desired, {:light, 2} => desired}
 
   test "plan_area attaches global transition apply_opts to actions" do
     Repo.insert!(%AppSetting{
@@ -924,25 +1069,30 @@ defmodule Hueworks.Control.PlannerTest do
   end
 
   defp insert_light(area, bridge, name, opts \\ []) do
+    profile = Keyword.get(opts, :profile)
+
     Repo.insert!(%Light{
       name: name,
       display_name: name,
-      source: :hue,
+      source: Keyword.get(opts, :source, :hue),
       source_id: "light-#{name}-#{System.unique_integer([:positive])}",
       bridge_id: bridge.id,
       area_id: area.id,
       supports_color: Keyword.get(opts, :supports_color, false),
       supports_temp: Keyword.get(opts, :supports_temp, true),
       reported_min_kelvin: Keyword.get(opts, :reported_min_kelvin, 2000),
-      reported_max_kelvin: Keyword.get(opts, :reported_max_kelvin, 6500)
+      reported_max_kelvin: Keyword.get(opts, :reported_max_kelvin, 6500),
+      extended_warm_profile_id: profile && profile.id
     })
   end
 
-  defp insert_group(area, bridge, name) do
+  defp insert_group(area, bridge, name, opts \\ []) do
     Repo.insert!(%Group{
       name: name,
       display_name: name,
-      source: :hue,
+      source: Keyword.get(opts, :source, :hue),
+      supports_color: Keyword.get(opts, :supports_color, false),
+      supports_temp: Keyword.get(opts, :supports_temp, false),
       source_id: "group-#{name}-#{System.unique_integer([:positive])}",
       bridge_id: bridge.id,
       area_id: area.id

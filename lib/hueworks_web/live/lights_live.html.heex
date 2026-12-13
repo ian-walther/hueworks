@@ -201,7 +201,6 @@
           <% end %>
         <% end %>
         <input type="hidden" name="enabled" value="false" />
-        <input type="hidden" name="extended_kelvin_range" value="false" />
         <label class="hw-checkbox hw-modal-checkbox">
           <input
             type="checkbox"
@@ -227,30 +226,38 @@
             Light
           </option>
         </select>
+        <%= if @edit_profile_supported or not is_nil(@edit_target.extended_warm_profile_id) do %>
+          <label class="hw-field-label" for="extended_warm_profile_id">Warm profile</label>
+          <select id="extended_warm_profile_id" name="extended_warm_profile_id" class="hw-field-select">
+            <option value="" selected={is_nil(@edit_extended_warm_profile_id)}>
+              None (native range only)
+            </option>
+            <option
+              :for={profile <- @edit_profiles}
+              value={profile.id}
+              selected={profile.id == @edit_extended_warm_profile_id}
+            >
+              <%= profile.name %>
+            </option>
+          </select>
+          <p class="hw-field-help">
+            <%= case Editor.selected_profile(assigns) do %>
+              <% nil -> %>
+                A warm profile extends the range below the light's native color temperature using color.
+              <% profile -> %>
+                Color from <%= profile.min_kelvin %>K up to the <%= profile.crossover_kelvin %>K crossover, native color temperature from there.
+            <% end %>
+            <a href="/config/warm-profiles">Manage warm profiles</a>
+          </p>
+          <p :if={@edit_target_type == "group"} class="hw-field-help">
+            This sets the group's range, not its members' profiles. Edit each light separately.
+          </p>
+          <div :for={note <- Editor.profile_notes(assigns)} class="hw-callout hw-callout-warning">
+            <p><%= note %></p>
+          </div>
+        <% end %>
         <%= if @edit_mapping_supported do %>
-          <label class="hw-checkbox hw-modal-checkbox">
-            <input
-              type="checkbox"
-              name="extended_kelvin_range"
-              value="true"
-              checked={@edit_extended_kelvin_range}
-            />
-            Extended kelvin range
-          </label>
           <div class="hw-modal-grid">
-            <div>
-              <label class="hw-field-label" for="extended_min_kelvin">
-                Extended min kelvin
-              </label>
-              <input
-                id="extended_min_kelvin"
-                name="extended_min_kelvin"
-                type="number"
-                inputmode="numeric"
-                value={@edit_extended_min_kelvin}
-                class="hw-field-input"
-              />
-            </div>
             <div>
               <label class="hw-field-label" for="actual_min_kelvin">
                 Actual min kelvin (<%= @edit_reported_min_kelvin %>)

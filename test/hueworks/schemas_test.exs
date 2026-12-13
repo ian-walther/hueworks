@@ -280,7 +280,8 @@ defmodule Hueworks.SchemasTest do
 
     errors = errors_on(changeset)
     assert errors[:actual_min_kelvin] == ["only supported for HA and Z2M entities"]
-    assert errors[:actual_max_kelvin] == ["only supported for HA and Z2M entities"]
+    refute errors[:actual_max_kelvin]
+    refute errors[:extended_warm_profile_id]
   end
 
   test "group requires core fields and forbids self references" do
@@ -316,7 +317,8 @@ defmodule Hueworks.SchemasTest do
 
     errors = errors_on(changeset)
     assert errors[:actual_min_kelvin] == ["only supported for HA and Z2M entities"]
-    assert errors[:actual_max_kelvin] == ["only supported for HA and Z2M entities"]
+    refute errors[:actual_max_kelvin]
+    refute errors[:extended_warm_profile_id]
   end
 
   test "area requires name" do

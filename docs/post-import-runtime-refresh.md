@@ -14,6 +14,12 @@ LiveView. Navigating away does not cancel refresh, and an unavailable bridge doe
 not make a committed import fail. `BridgeRefresh` reloads the bridge from the
 database, refreshes its connection indexes, then reads physical observations.
 
+Calibration edits are not imports. They invalidate the affected bridge's local
+observation index before sending any changed colors. HA and Z2M decoders check
+that index version before handling a report. Open control pages use the
+`{:bridge_calibration_changed, bridge_id}` notification to refresh slider bounds.
+See [Extended-Warm Profiles](extended-warm-profiles.md).
+
 The refresh does not alter desired state, issue lighting control commands,
 reactivate scenes, or claim a light has converged without an observation. Group
 reports do not become invented individual-light readings. Ordinary `control_state`

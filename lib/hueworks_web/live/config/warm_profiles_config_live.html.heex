@@ -1,0 +1,62 @@
+<HueworksWeb.ConfigComponents.page
+  active={:warm_profiles}
+  title="Warm Profiles"
+  subtitle="Color curves for lights that simulate whites below their native range."
+  breadcrumbs={[%{label: "Config", to: "/config"}, %{label: "Warm Profiles"}]}
+  flash={@flash}
+>
+  <:actions>
+    <a class="hw-button hw-button-primary" href="/config/warm-profiles/new">New profile</a>
+  </:actions>
+
+  <section class="hw-panel">
+    <div class="hw-panel-header">
+      <div>
+        <p class="hw-eyebrow">Extended warm range</p>
+        <h2>Profiles</h2>
+      </div>
+      <span class="hw-count"><%= length(@profiles) %></span>
+    </div>
+
+    <div :if={@profiles == []} class="hw-empty-state">
+      <h3>No warm profiles yet</h3>
+      <p>
+        Create a profile, then assign it to Home Assistant or Zigbee2MQTT lights and groups
+        from their edit dialogs on Lights.
+      </p>
+    </div>
+
+    <div class="hw-list">
+      <div :for={entry <- @profiles} class="hw-card hw-resource-card" id={"warm-profile-#{entry.profile.id}"}>
+        <div>
+          <h3><%= entry.profile.name %></h3>
+          <p class="hw-meta">
+            Color from <%= entry.profile.min_kelvin %>K up to the <%= entry.profile.crossover_kelvin %>K crossover
+          </p>
+          <p class="hw-meta"><%= usage_label(entry) %></p>
+          <p :if={entry.lights != [] or entry.groups != []} class="hw-meta">
+            <%= assignment_names(entry) %>
+          </p>
+        </div>
+        <div class="hw-actions">
+          <a class="hw-button" href={"/config/warm-profiles/#{entry.profile.id}/edit"}>Edit</a>
+          <button class="hw-button" type="button" phx-click="duplicate_profile" phx-value-id={entry.profile.id}>
+            Duplicate
+          </button>
+          <% in_use = entry.lights != [] or entry.groups != [] %>
+          <button
+            class={["hw-button", not in_use && "hw-delete-button"]}
+            type="button"
+            phx-click="delete_profile"
+            phx-value-id={entry.profile.id}
+            disabled={in_use}
+            title={if in_use, do: "Reassign its lights and groups before deleting."}
+            data-confirm={if not in_use, do: "Delete #{entry.profile.name}? This cannot be undone."}
+          >
+            Delete
+          </button>
+        </div>
+      </div>
+    </div>
+  </section>
+</HueworksWeb.ConfigComponents.page>

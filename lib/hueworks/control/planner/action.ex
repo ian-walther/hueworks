@@ -1,82 +1,34 @@
 defmodule Hueworks.Control.Planner.Action do
   @moduledoc false
 
-  def light(
-        id,
-        bridge_id,
-        desired,
-        apply_opts,
-        operation,
-        group_candidate_light_ids
-      ) do
-    action = %{
-      type: :light,
-      id: id,
-      bridge_id: bridge_id,
-      desired: desired,
-      light_ids: [id]
-    }
+  def new({type, id}, bridge_id, desired, members, apply_opts, context) do
+    ids = Enum.to_list(members)
 
-    action =
-      if apply_opts in [%{}, nil], do: action, else: Map.put(action, :apply_opts, apply_opts)
-
-    action = if is_nil(operation), do: action, else: Map.put(action, :operation, operation)
-
-    if is_nil(group_candidate_light_ids) do
-      action
-    else
-      Map.put(action, :group_candidate_light_ids, normalize_light_ids(group_candidate_light_ids))
-    end
-  end
-
-  def group(
-        id,
-        bridge_id,
-        desired,
-        light_ids,
-        apply_opts,
-        operation,
-        group_candidate_light_ids
-      ) do
-    action = %{
-      type: :group,
-      id: id,
-      bridge_id: bridge_id,
-      desired: desired,
-      light_ids: normalize_light_ids(light_ids)
-    }
-
-    action =
-      if apply_opts in [%{}, nil], do: action, else: Map.put(action, :apply_opts, apply_opts)
-
-    action = if is_nil(operation), do: action, else: Map.put(action, :operation, operation)
-
-    if is_nil(group_candidate_light_ids) do
-      action
-    else
-      Map.put(action, :group_candidate_light_ids, normalize_light_ids(group_candidate_light_ids))
-    end
-  end
-
-  def attach_revisions(action, revisions_by_light)
-      when is_map(action) and is_map(revisions_by_light) do
     revisions =
-      action
-      |> Map.get(:light_ids, [])
-      |> Enum.reduce(%{}, fn light_id, acc ->
-        case Map.fetch(revisions_by_light, light_id) do
-          {:ok, revision} -> Map.put(acc, {:light, light_id}, revision)
-          :error -> acc
-        end
-      end)
+      for id <- ids,
+          {:ok, revision} <- [Map.fetch(context.desired_revisions_by_light, id)],
+          into: %{},
+          do: {{:light, id}, revision}
 
-    if map_size(revisions) == 0 do
-      action
-    else
-      Map.put(action, :desired_revisions, revisions)
-    end
+    %{
+      type: type,
+      id: id,
+      bridge_id: bridge_id,
+      desired: desired,
+      light_ids: ids,
+      area_id: context.area_id
+    }
+    |> put_nonempty(:operation, context.operation)
+    |> put_nonempty(:apply_opts, apply_opts)
+    |> put_nonempty(:desired_revisions, revisions)
+    |> put_nonempty(
+      :force_dispatch_light_ids,
+      Enum.filter(ids, &MapSet.member?(context.force_dispatch_light_ids, &1))
+    )
   end
 
-  defp normalize_light_ids(%MapSet{} = light_ids), do: MapSet.to_list(light_ids)
-  defp normalize_light_ids(light_ids) when is_list(light_ids), do: light_ids
+  defp put_nonempty(action, key, value) when value not in [nil, %{}, []],
+    do: Map.put(action, key, value)
+
+  defp put_nonempty(action, _, _), do: action
 end

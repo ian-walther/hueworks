@@ -1,11 +1,16 @@
 defmodule Hueworks.Control.Z2MDispatchTest do
   use Hueworks.DataCase, async: false
 
-  alias Hueworks.Control.{DesiredState, DispatchReceipt, Executor, Group, Light, Planner}
+  alias Hueworks.Control.{DesiredState, DispatchReceipt, Executor, Group, Light, Planner, State}
+  alias Hueworks.ExtendedWarmProfiles
+  alias Hueworks.Kelvin.ExtendedWarm
+  alias Hueworks.Subscription.Z2MEventStream.Connection.Handler
   alias Hueworks.Repo
   alias Hueworks.Schemas.Group, as: GroupSchema
   alias Hueworks.Schemas.Light, as: LightSchema
   alias Hueworks.Schemas.Area
+
+  import Hueworks.ExtendedWarmFixtures
 
   setup do
     original_tortoise = Application.get_env(:hueworks, :z2m_tortoise_module)
@@ -135,6 +140,7 @@ defmodule Hueworks.Control.Z2MDispatchTest do
     end
 
     area = Repo.insert!(%Area{name: "Kitchen"})
+    profile = insert_warm_profile!(2000, 2700)
 
     bridge =
       insert_bridge!(%{
@@ -152,8 +158,9 @@ defmodule Hueworks.Control.Z2MDispatchTest do
         source_id: "kitchen_strip",
         bridge_id: bridge.id,
         area_id: area.id,
+        supports_color: true,
         supports_temp: true,
-        extended_kelvin_range: true,
+        extended_warm_profile_id: profile.id,
         actual_min_kelvin: 2700,
         actual_max_kelvin: 6500,
         reported_min_kelvin: 2000,
@@ -178,10 +185,99 @@ defmodule Hueworks.Control.Z2MDispatchTest do
 
     decoded = Jason.decode!(payload)
     assert decoded["state"] == "ON"
-    assert is_map(decoded["color"])
-    assert is_number(decoded["color"]["x"])
-    assert is_number(decoded["color"]["y"])
+    assert decoded["color"] == %{"x" => 0.50625, "y" => 0.42875}
     refute Map.has_key?(decoded, "color_temp")
+  end
+
+  test "a profile edit sends one group command and both members' first echoes settle, even when hidden" do
+    server = {:global, {:z2m_group_extended_executor, self()}}
+    start_supervised!({Executor, name: server, max_retries: 0})
+    original_enabled = Application.get_env(:hueworks, :control_executor_enabled)
+    original_server = Application.get_env(:hueworks, :control_executor_server)
+    Application.put_env(:hueworks, :control_executor_enabled, true)
+    Application.put_env(:hueworks, :control_executor_server, server)
+
+    on_exit(fn ->
+      restore_app_env(:hueworks, :control_executor_enabled, original_enabled)
+      restore_app_env(:hueworks, :control_executor_server, original_server)
+    end)
+
+    area = Repo.insert!(%Area{name: "Counter"})
+    profile = insert_warm_profile!(2000, 2700)
+
+    bridge =
+      insert_bridge!(%{
+        type: :z2m,
+        name: "Z2M",
+        host: "10.0.0.64",
+        credentials: %{"base_topic" => "zigbee2mqtt", "broker_port" => 1883},
+        enabled: true
+      })
+
+    attrs = %{
+      source: :z2m,
+      bridge_id: bridge.id,
+      area_id: area.id,
+      supports_color: true,
+      supports_temp: true,
+      reported_min_kelvin: 2000,
+      reported_max_kelvin: 6500,
+      extended_warm_profile_id: profile.id
+    }
+
+    lights =
+      for {name, enabled} <- [{"strip_a", false}, {"strip_b", true}] do
+        Repo.insert!(
+          struct(LightSchema, Map.merge(attrs, %{name: name, source_id: name, enabled: enabled}))
+        )
+      end
+
+    group =
+      Repo.insert!(struct(GroupSchema, Map.merge(attrs, %{name: "strips", source_id: "strips"})))
+
+    Enum.each(
+      lights,
+      &Repo.insert!(%Hueworks.Schemas.GroupLight{group_id: group.id, light_id: &1.id})
+    )
+
+    desired = %{power: :on, kelvin: 2200}
+    Enum.each(lights, &DesiredState.put(:light, &1.id, desired))
+
+    diff = Map.new(lights, &{{:light, &1.id}, desired})
+    plan = Planner.plan_area(area.id, diff)
+    group_id = group.id
+    assert [%{type: :group, id: ^group_id}] = plan
+
+    {:ok, handler} = Handler.init([bridge.id, "zigbee2mqtt"])
+    assert :ok == Executor.enqueue(plan, server: server)
+    _ = Executor.tick(server, force: true)
+
+    assert_receive {:published, _client_id, "zigbee2mqtt/strips/set", payload, [qos: 0]}
+    assert Jason.decode!(payload)["color"] == %{"x" => 0.49275, "y" => 0.437168}
+
+    echo_members(handler, lights, payload)
+    assert Planner.plan_area(area.id, diff) == []
+
+    {:ok, tuned} = ExtendedWarmProfiles.update_profile(profile, %{bend: -0.02})
+    Executor.tick(server, force: true)
+
+    assert_receive {:published, _client_id, "zigbee2mqtt/strips/set", edited, [qos: 0]}
+    {x, y} = ExtendedWarm.xy(tuned, 2200)
+    assert Jason.decode!(edited)["color"] == %{"x" => x, "y" => y}
+
+    echo_members(handler, lights, edited)
+    assert Planner.plan_area(area.id, diff) == []
+    refute_received {:published, _, _, _, _}
+  end
+
+  defp echo_members(handler, lights, payload) do
+    echo = payload |> Jason.decode!() |> Map.put("color_mode", "xy") |> Jason.encode!()
+
+    Enum.reduce(lights, handler, fn light, state ->
+      {:ok, updated} = Handler.handle_message(["zigbee2mqtt", light.source_id], echo, state)
+      assert %{kelvin: 2200} = State.get(:light, light.id)
+      updated
+    end)
   end
 
   defmodule TortoiseStub do

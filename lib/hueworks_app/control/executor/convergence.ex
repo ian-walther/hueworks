@@ -8,6 +8,7 @@ defmodule Hueworks.Control.Executor.Convergence do
   alias Hueworks.Control.Executor.Settlement
   alias Hueworks.Control.Executor.Trace
   alias Hueworks.Control.Planner
+  alias Hueworks.Control.Recalibration
   alias Hueworks.Repo
   alias Hueworks.Schemas.Group, as: GroupSchema
   alias Hueworks.Schemas.GroupLight
@@ -94,25 +95,22 @@ defmodule Hueworks.Control.Executor.Convergence do
   replanned when every light is covered.
   """
   def stale_recovery_actions(action, state, covered_light_ids \\ MapSet.new()) do
-    case action_target_context(action) do
-      {:ok, _area_id, light_ids} ->
-        case Enum.reject(light_ids, &MapSet.member?(covered_light_ids, &1)) do
-          [] ->
-            []
+    with {:ok, _, light_ids} <- action_target_context(action),
+         [_ | _] = remaining <- Enum.reject(light_ids, &MapSet.member?(covered_light_ids, &1)) do
+      # A change in projection is not a change of intent. A prior send
+      # of this revision cannot prove the new projection reached the device.
+      sent = if DesiredState.action_current?(action), do: %{}, else: state.dispatched_revisions
 
-          remaining ->
-            recovery_actions_for(
-              action,
-              remaining,
-              state.now_fn.(:millisecond),
-              state.dispatched_revisions,
-              0,
-              protected_light_ids(state)
-            )
-        end
-
-      :error ->
-        []
+      recovery_actions_for(
+        action,
+        remaining,
+        state.now_fn.(:millisecond),
+        sent,
+        0,
+        protected_light_ids(state)
+      )
+    else
+      _ -> []
     end
   end
 
@@ -125,18 +123,20 @@ defmodule Hueworks.Control.Executor.Convergence do
          protected_light_ids
        ) do
     case action_target_context(action) do
-      {:ok, area_id, action_light_ids} ->
-        light_ids = requested_light_ids || action_light_ids
-        skip_dispatched? = map_size(dispatched_revisions) > 0
-
-        diff = current_desired_diff(light_ids, dispatched_revisions, skip_dispatched?)
+      {:ok, area_id, _} ->
+        light_ids = Recalibration.remaining_targets(action, requested_light_ids)
+        # Replanning an unsent projection is not a convergence retry. Its logical
+        # value may match the observation even though the wire color must change.
+        forced = if attempts_increment == 0, do: current_forced_ids(action, light_ids), else: []
+        diff = current_desired_diff(light_ids, dispatched_revisions, forced)
 
         area_id
         |> Planner.plan_area(
           diff,
           trace: Trace.action_trace(action),
           operation: Map.get(action, :operation),
-          group_candidate_light_ids: Map.get(action, :group_candidate_light_ids),
+          force_dispatch_light_ids: forced,
+          group_candidate_light_ids: light_ids,
           protected_light_ids: protected_light_ids
         )
         |> Enum.map(&decorate_recovery_action(&1, action, now, attempts_increment))
@@ -145,6 +145,18 @@ defmodule Hueworks.Control.Executor.Convergence do
         []
     end
   end
+
+  defp current_forced_ids(action, light_ids) do
+    revisions = Map.get(action, :desired_revisions, %{})
+
+    for id <- Map.get(action, :force_dispatch_light_ids, []),
+        id in light_ids,
+        Map.get(revisions, {:light, id}) == DesiredState.revision(:light, id),
+        do: id
+  end
+
+  defp action_target_context(%{area_id: area_id, light_ids: ids}) when is_integer(area_id),
+    do: {:ok, area_id, ids}
 
   defp action_target_context(%{type: :light, id: id}) when is_integer(id) do
     case Repo.get(LightSchema, id) do
@@ -168,13 +180,14 @@ defmodule Hueworks.Control.Executor.Convergence do
 
   defp action_target_context(_action), do: :error
 
-  defp current_desired_diff(light_ids, dispatched_revisions, skip_dispatched?) do
+  defp current_desired_diff(light_ids, dispatched_revisions, forced) do
     Enum.reduce(light_ids, %{}, fn light_id, acc ->
       key = {:light, light_id}
       desired = DesiredState.get(:light, light_id) || %{}
       revision = DesiredState.revision(:light, light_id)
 
-      if desired == %{} or (skip_dispatched? and Map.get(dispatched_revisions, key) == revision) do
+      if desired == %{} or
+           (light_id not in forced and Map.get(dispatched_revisions, key) == revision) do
         acc
       else
         Map.put(acc, key, desired)

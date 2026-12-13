@@ -109,7 +109,7 @@ defmodule Hueworks.HomeAssistant.Export.Entities do
         order_by: [asc: l.name]
       )
     )
-    |> Repo.preload(:area)
+    |> Repo.preload([:area, :extended_warm_profile])
   end
 
   def list_exportable_groups do
@@ -119,7 +119,7 @@ defmodule Hueworks.HomeAssistant.Export.Entities do
         order_by: [asc: g.name]
       )
     )
-    |> Repo.preload([:area, :lights])
+    |> Repo.preload([:area, :lights, :extended_warm_profile])
   end
 
   def list_exportable_lights_for_area(area_id) when is_integer(area_id) do
@@ -131,7 +131,7 @@ defmodule Hueworks.HomeAssistant.Export.Entities do
         order_by: [asc: l.name]
       )
     )
-    |> Repo.preload(:area)
+    |> Repo.preload([:area, :extended_warm_profile])
   end
 
   def list_exportable_groups_for_area(area_id) when is_integer(area_id) do
@@ -143,7 +143,7 @@ defmodule Hueworks.HomeAssistant.Export.Entities do
         order_by: [asc: g.name]
       )
     )
-    |> Repo.preload([:area, :lights])
+    |> Repo.preload([:area, :lights, :extended_warm_profile])
   end
 
   def list_exportable_groups_for_light(light_id) when is_integer(light_id) do
@@ -157,7 +157,7 @@ defmodule Hueworks.HomeAssistant.Export.Entities do
         order_by: [asc: g.name]
       )
     )
-    |> Repo.preload([:area, :lights])
+    |> Repo.preload([:area, :lights, :extended_warm_profile])
   end
 
   @doc """

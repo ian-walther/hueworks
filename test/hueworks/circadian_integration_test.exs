@@ -6,11 +6,24 @@ defmodule Hueworks.CircadianIntegrationTest do
   alias Hueworks.ActiveScenes
   alias Hueworks.AppSettings
   alias Hueworks.Control.{CircadianPoller, DesiredState, HuePayload, Planner, State, Z2MPayload}
+  alias Hueworks.Kelvin
   alias Hueworks.Repo
   alias Hueworks.Scenes
-  alias Hueworks.Schemas.{ActiveScene, Bridge, Group, GroupLight, Light, Area}
+
+  alias Hueworks.Schemas.{
+    ActiveScene,
+    Bridge,
+    ExtendedWarmProfile,
+    Group,
+    GroupLight,
+    Light,
+    Area
+  }
+
   alias Hueworks.Subscription.HueEventStream.Mapper
   alias Hueworks.Subscription.Z2MEventStream.Connection.Handler, as: Z2MHandler
+
+  import Hueworks.ExtendedWarmFixtures
 
   setup do
     clear_ets(:hueworks_control_state)
@@ -91,7 +104,7 @@ defmodule Hueworks.CircadianIntegrationTest do
 
     round_trip_at(view, fixture, local_time)
 
-    {x, y} = Hueworks.Control.HomeAssistantPayload.extended_xy(2681)
+    {x, y} = Kelvin.extended_xy(%{extended_warm_profile: warm_profile()}, 2681)
 
     payload =
       Jason.encode!(%{
@@ -868,6 +881,10 @@ defmodule Hueworks.CircadianIntegrationTest do
 
     area = Repo.insert!(%Area{name: "Main Floor#{area_suffix}"})
 
+    profile =
+      Repo.get_by(ExtendedWarmProfile, name: warm_profile().name) ||
+        insert_warm_profile!()
+
     hue_bridge =
       insert_bridge!(%{
         type: :hue,
@@ -938,12 +955,13 @@ defmodule Hueworks.CircadianIntegrationTest do
         display_name: "Bar Lower Cabinet Lights#{area_suffix}",
         source: :z2m,
         source_id: "bar_lower_cabinet#{id_suffix}",
+        supports_color: true,
         supports_temp: true,
         reported_min_kelvin: 2288,
         reported_max_kelvin: 6500,
         actual_min_kelvin: 2700,
         actual_max_kelvin: 6500,
-        extended_kelvin_range: true
+        extended_warm_profile_id: profile.id
       })
 
     z2m_upper =
@@ -952,12 +970,13 @@ defmodule Hueworks.CircadianIntegrationTest do
         display_name: "Bar Upper Cabinet Lights#{area_suffix}",
         source: :z2m,
         source_id: "bar_upper_cabinet#{id_suffix}",
+        supports_color: true,
         supports_temp: true,
         reported_min_kelvin: 2288,
         reported_max_kelvin: 6500,
         actual_min_kelvin: 2700,
         actual_max_kelvin: 6500,
-        extended_kelvin_range: true
+        extended_warm_profile_id: profile.id
       })
 
     z2m_group =
@@ -966,12 +985,13 @@ defmodule Hueworks.CircadianIntegrationTest do
         display_name: "Bar Cabinet Lights#{area_suffix}",
         source: :z2m,
         source_id: "bar_cabinet_group#{id_suffix}",
+        supports_color: true,
         supports_temp: true,
         reported_min_kelvin: 2288,
         reported_max_kelvin: 6500,
         actual_min_kelvin: 2700,
         actual_max_kelvin: 6500,
-        extended_kelvin_range: true,
+        extended_warm_profile_id: profile.id,
         metadata: %{"members" => [z2m_lower.source_id, z2m_upper.source_id]}
       })
 
@@ -1393,7 +1413,10 @@ defmodule Hueworks.CircadianIntegrationTest do
       enabled: true
     }
 
-    Repo.insert!(struct(Light, Map.merge(defaults, attrs)))
+    Light
+    |> struct(Map.merge(defaults, attrs))
+    |> Repo.insert!()
+    |> Repo.preload(:extended_warm_profile)
   end
 
   defp insert_group(area, bridge, attrs) do
@@ -1404,7 +1427,10 @@ defmodule Hueworks.CircadianIntegrationTest do
       enabled: true
     }
 
-    Repo.insert!(struct(Group, Map.merge(defaults, attrs)))
+    Group
+    |> struct(Map.merge(defaults, attrs))
+    |> Repo.insert!()
+    |> Repo.preload(:extended_warm_profile)
   end
 
   defp link_group(group, lights) do

@@ -5,11 +5,11 @@ defmodule Hueworks.Groups do
 
   import Ecto.Query, only: [from: 2]
 
+  alias Hueworks.EntitySettings
   alias Hueworks.ForeignKeys
-  alias Hueworks.HomeAssistant.Export, as: HomeAssistantExport
-  alias Hueworks.HomeKit
   alias Hueworks.Groups.Topology
   alias Hueworks.Util
+  alias Hueworks.Schemas.ExtendedWarmProfile
   alias Hueworks.Schemas.Group
   alias Hueworks.Schemas.GroupLight
   alias Hueworks.Schemas.Light
@@ -17,7 +17,11 @@ defmodule Hueworks.Groups do
   alias Hueworks.Schemas.Area
 
   # Every foreign key a group write can carry, for `ForeignKeys.write/3`.
-  @foreign_keys [{:area_id, Area}, {:canonical_group_id, Group}]
+  @foreign_keys [
+    {:area_id, Area},
+    {:canonical_group_id, Group},
+    {:extended_warm_profile_id, ExtendedWarmProfile}
+  ]
 
   def list_controllable_groups(include_disabled \\ false) do
     query =
@@ -29,9 +33,10 @@ defmodule Hueworks.Groups do
     query
     |> maybe_filter_enabled(include_disabled)
     |> Repo.all()
+    |> Repo.preload(:extended_warm_profile)
   end
 
-  def get_group(id), do: Repo.get(Group, id)
+  def get_group(id), do: Group |> Repo.get(id) |> Repo.preload(:extended_warm_profile)
 
   def member_light_ids(group_id) when is_integer(group_id) do
     group_id
@@ -54,71 +59,25 @@ defmodule Hueworks.Groups do
     end)
   end
 
-  def update_display_name(group, attrs) when is_map(attrs) do
-    attrs =
-      attrs
-      |> Map.update(:display_name, nil, &Util.normalize_display_name/1)
-      |> normalize_kelvin_attrs()
-
-    group
-    |> update_group(attrs)
-    |> maybe_refresh_home_assistant_export()
-    |> maybe_reload_homekit()
-    |> unwrap_update_result()
+  def update_settings(%Group{} = group, attrs) when is_map(attrs) do
+    attrs = Map.replace_lazy(attrs, :display_name, &Util.normalize_display_name/1)
+    EntitySettings.update(group, &update_group(&1, attrs))
   end
 
-  def update_display_name(group, display_name) do
-    update_display_name(group, %{display_name: display_name})
-  end
+  defp update_group(group, attrs) do
+    changeset = Group.changeset(group, attrs)
 
-  defp normalize_kelvin_attrs(attrs) do
-    attrs
-    |> Map.update(:actual_min_kelvin, nil, &Util.normalize_kelvin/1)
-    |> Map.update(:actual_max_kelvin, nil, &Util.normalize_kelvin/1)
-    |> Map.update(:extended_min_kelvin, nil, &Util.normalize_kelvin/1)
-  end
-
-  # Members and subgroups follow the group only when its Area actually changes. Forms
-  # resubmit an unchanged `area_id` with every save, and cascading that would pull a
-  # cross-Area group's members into one Area, or unassign them all for a group with none.
-  defp update_group(%Group{} = group, attrs) when is_map(attrs) do
-    if area_changes?(group, attrs) do
-      update_group_area_cascade(group, attrs)
-    else
-      group
-      |> Group.changeset(attrs)
-      |> ForeignKeys.write(@foreign_keys, &Repo.update/1)
-      |> with_refresh_effects(fn updated ->
-        %{group_ids: [updated.id], light_ids: []}
-      end)
+    with {:ok, updated} <- ForeignKeys.write(changeset, @foreign_keys, &Repo.update/1) do
+      # Forms resubmit the Area on every save. Cascade only a real move.
+      if Map.has_key?(changeset.changes, :area_id) do
+        affected = area_cascade_effects(group.id)
+        update_member_lights_area!(affected.group_ids, updated.area_id)
+        update_subgroups_area!(List.delete(affected.group_ids, group.id), updated.area_id)
+        {:ok, updated, affected}
+      else
+        {:ok, updated, %{group_ids: [group.id], light_ids: []}}
+      end
     end
-  end
-
-  defp area_changes?(group, attrs) do
-    Map.has_key?(attrs, :area_id) and
-      group |> Group.changeset(attrs) |> Map.fetch!(:changes) |> Map.has_key?(:area_id)
-  end
-
-  defp update_group_area_cascade(%Group{} = group, attrs) do
-    area_id = Map.get(attrs, :area_id)
-    effects = area_cascade_effects(group.id)
-    group_ids = effects.group_ids
-
-    Repo.transaction(fn ->
-      updated =
-        group
-        |> Group.changeset(attrs)
-        |> ForeignKeys.write(@foreign_keys, &Repo.update/1)
-        |> case do
-          {:ok, updated} -> updated
-          {:error, changeset} -> Repo.rollback(changeset)
-        end
-
-      update_member_lights_area!(group_ids, area_id)
-      update_subgroups_area!(List.delete(group_ids, group.id), area_id)
-
-      {updated, effects}
-    end)
   end
 
   defp area_cascade_effects(group_id) do
@@ -158,37 +117,6 @@ defmodule Hueworks.Groups do
     )
     |> Repo.update_all([])
   end
-
-  defp with_refresh_effects({:ok, %Group{} = group}, build_effects)
-       when is_function(build_effects, 1) do
-    {:ok, {group, build_effects.(group)}}
-  end
-
-  defp with_refresh_effects(other, _build_effects), do: other
-
-  defp maybe_refresh_home_assistant_export({:ok, {%Group{}, effects}} = result) do
-    effects.group_ids
-    |> Enum.uniq()
-    |> Enum.each(&HomeAssistantExport.refresh_group/1)
-
-    effects.light_ids
-    |> Enum.uniq()
-    |> Enum.each(&HomeAssistantExport.refresh_light/1)
-
-    result
-  end
-
-  defp maybe_refresh_home_assistant_export(result), do: result
-
-  defp maybe_reload_homekit({:ok, {%Group{}, _effects}} = result) do
-    HomeKit.reload()
-    result
-  end
-
-  defp maybe_reload_homekit(result), do: result
-
-  defp unwrap_update_result({:ok, {%Group{} = group, _effects}}), do: {:ok, group}
-  defp unwrap_update_result(other), do: other
 
   defp maybe_filter_enabled(query, true), do: query
 

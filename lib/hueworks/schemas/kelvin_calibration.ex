@@ -9,13 +9,36 @@ defmodule Hueworks.Schemas.KelvinCalibration do
 
   import Ecto.Changeset
 
-  @calibrated_fields [:actual_min_kelvin, :actual_max_kelvin, :extended_min_kelvin]
+  alias Hueworks.Kelvin
+
+  @calibrated_fields [:actual_min_kelvin, :actual_max_kelvin]
   @max_kelvin 20_000
 
   def validate(changeset) do
     changeset
+    |> validate_source()
     |> validate_bounds()
     |> validate_order()
+  end
+
+  defp validate_source(changeset) do
+    entity = apply_changes(changeset)
+
+    Enum.reduce([:extended_warm_profile_id | @calibrated_fields], changeset, fn field, acc ->
+      cond do
+        is_nil(get_change(acc, field)) ->
+          acc
+
+        not Kelvin.mapping_supported?(entity) ->
+          add_error(acc, field, "only supported for HA and Z2M entities")
+
+        field == :extended_warm_profile_id and not Kelvin.profile_supported?(entity) ->
+          add_error(acc, field, "requires both color and temperature support")
+
+        true ->
+          acc
+      end
+    end)
   end
 
   defp validate_bounds(changeset) do
@@ -34,8 +57,7 @@ defmodule Hueworks.Schemas.KelvinCalibration do
   defp validate_order(changeset) do
     if Map.has_key?(changeset.changes, :actual_min_kelvin) or
          Map.has_key?(changeset.changes, :actual_max_kelvin) do
-      min = get_field(changeset, :actual_min_kelvin)
-      max = get_field(changeset, :actual_max_kelvin)
+      {min, max} = changeset |> apply_changes() |> Kelvin.calibrated_range()
 
       if is_integer(min) and is_integer(max) and min >= max do
         add_error(changeset, :actual_min_kelvin, "must be below the actual max kelvin")

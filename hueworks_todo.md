@@ -25,3 +25,10 @@ Reference: `planning/pre-release_refinement.md`
 Reference: `planning/homekit-control-quality.md`
 
 - [ ] Smoke-test HomeKit brightness, color, temperature, and identity survival against Apple Home on hardware (steps in `docs/homekit-internals.md`).
+
+### Extended-Warm Profiles
+Reference: `docs/extended-warm-profiles.md`
+
+- [ ] Tune the kitchen GLEDOPTO strips' crossover region on hardware against nearby Hue lights, confirm the result by eye, and confirm profile edits converge on Z2M without repeated retries.
+- [ ] Decide how to read Z2M direct-Kelvin reports inside the extended band once hardware shows which report shapes occur.
+- [ ] Add native Hue transport support for extended-warm profiles.

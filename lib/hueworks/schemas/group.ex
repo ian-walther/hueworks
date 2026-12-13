@@ -11,6 +11,7 @@ defmodule Hueworks.Schemas.Group do
     belongs_to(:area, Hueworks.Schemas.Area)
     belongs_to(:parent_group, __MODULE__)
     belongs_to(:canonical_group, __MODULE__)
+    belongs_to(:extended_warm_profile, Hueworks.Schemas.ExtendedWarmProfile)
     field(:supports_color, :boolean, default: false)
     field(:supports_brightness, :boolean, default: true)
     field(:supports_temp, :boolean, default: false)
@@ -18,8 +19,6 @@ defmodule Hueworks.Schemas.Group do
     field(:reported_max_kelvin, :integer)
     field(:actual_min_kelvin, :integer)
     field(:actual_max_kelvin, :integer)
-    field(:extended_min_kelvin, :integer)
-    field(:extended_kelvin_range, :boolean, default: false)
     field(:enabled, :boolean, default: true)
     field(:ha_export_mode, Ecto.Enum, values: [:none, :switch, :light], default: :none)
     field(:homekit_export_mode, Ecto.Enum, values: [:none, :switch, :light], default: :none)
@@ -50,8 +49,7 @@ defmodule Hueworks.Schemas.Group do
       :reported_max_kelvin,
       :actual_min_kelvin,
       :actual_max_kelvin,
-      :extended_min_kelvin,
-      :extended_kelvin_range,
+      :extended_warm_profile_id,
       :enabled,
       :ha_export_mode,
       :homekit_export_mode,
@@ -75,7 +73,6 @@ defmodule Hueworks.Schemas.Group do
         []
       end
     end)
-    |> validate_actual_kelvin_source()
     |> Hueworks.Schemas.KelvinCalibration.validate()
     |> unique_constraint([:bridge_id, :source_id])
   end
@@ -90,23 +87,6 @@ defmodule Hueworks.Schemas.Group do
           name when is_binary(name) and name != "" -> put_change(changeset, :display_name, name)
           _ -> changeset
         end
-    end
-  end
-
-  defp validate_actual_kelvin_source(changeset) do
-    source = get_field(changeset, :source)
-    actual_min = get_field(changeset, :actual_min_kelvin)
-    actual_max = get_field(changeset, :actual_max_kelvin)
-    extended_min = get_field(changeset, :extended_min_kelvin)
-
-    if source && source not in [:ha, :z2m] &&
-         (not is_nil(actual_min) or not is_nil(actual_max) or not is_nil(extended_min)) do
-      changeset
-      |> add_error(:actual_min_kelvin, "only supported for HA and Z2M entities")
-      |> add_error(:actual_max_kelvin, "only supported for HA and Z2M entities")
-      |> add_error(:extended_min_kelvin, "only supported for HA and Z2M entities")
-    else
-      changeset
     end
   end
 end

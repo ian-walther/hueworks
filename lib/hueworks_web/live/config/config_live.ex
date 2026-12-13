@@ -23,6 +23,7 @@ defmodule HueworksWeb.ConfigLive do
        bridge_count: length(bridges),
        pending_bridge_count: pending_bridges,
        light_state_count: length(light_states),
+       warm_profile_count: Hueworks.ExtendedWarmProfiles.count_profiles(),
        onboarding: onboarding,
        show_setup_callout?: not onboarding.finished? and not onboarding.dismissed?,
        homekit_paired?: HomeKit.paired?(),

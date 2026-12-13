@@ -38,8 +38,7 @@ defmodule Hueworks.AuditControlBugHuntTest do
     reported_max_kelvin: 6329,
     actual_min_kelvin: 2700,
     actual_max_kelvin: 6500,
-    extended_min_kelvin: nil,
-    extended_kelvin_range: true
+    extended_warm_profile: Hueworks.Kelvin.ExtendedWarm.defaults()
   }
 
   @plain_profile %{
@@ -47,8 +46,7 @@ defmodule Hueworks.AuditControlBugHuntTest do
     reported_max_kelvin: nil,
     actual_min_kelvin: nil,
     actual_max_kelvin: nil,
-    extended_min_kelvin: nil,
-    extended_kelvin_range: false
+    extended_warm_profile: nil
   }
 
   @temp %{supports_temp: true, supports_color: true}
@@ -385,11 +383,7 @@ defmodule Hueworks.AuditControlBugHuntTest do
   end
 
   describe "BH-BRG-10: a group is used whenever calibration cannot change what is sent" do
-    # Today `Planner.calibration_matches_members?/2` rejects a group for every command
-    # whose Kelvin profile differs from a member's, even a command that carries no
-    # Kelvin (the encoders read the profile only to convert a Kelvin), compares a blank
-    # extended minimum with the 2000 K it means (`Kelvin.extended_min_kelvin/1`), and lets
-    # a member with no color temperature disqualify the group.
+    # A group may have different settings that produce exactly the same command.
     test "a group is commanded as a whole when its calibration cannot change the result" do
       kelvin_command = %{power: :on, brightness: 40, kelvin: 3000}
 
@@ -419,10 +413,10 @@ defmodule Hueworks.AuditControlBugHuntTest do
             x: 0.3,
             y: 0.3
           }),
-        "Kelvin, extended minimum blank on the bulbs and 2000 on the group" =>
+        "Kelvin above the profile crossover, group has the same calibration but no profile" =>
           plan_group_case(
             calibrated_bulbs(),
-            %{@calibrated_profile | extended_min_kelvin: 2000},
+            %{@calibrated_profile | extended_warm_profile: nil},
             kelvin_command
           ),
         "off, calibrated group whose bulbs share it with a plug" =>

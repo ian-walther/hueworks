@@ -6,6 +6,8 @@ defmodule Hueworks.Control.Bootstrap.Z2MTest do
   alias Hueworks.Repo
   alias Hueworks.Schemas.{Group, Light, Area}
 
+  import Hueworks.ExtendedWarmFixtures
+
   setup do
     original_tortoise = Application.get_env(:hueworks, :z2m_bootstrap_tortoise_module)
 
@@ -313,6 +315,7 @@ defmodule Hueworks.Control.Bootstrap.Z2MTest do
     end)
 
     area = Repo.insert!(%Area{name: "Mapped Bar"})
+    profile = insert_warm_profile!(2000, 2700)
 
     bridge =
       insert_bridge!(%{
@@ -335,7 +338,7 @@ defmodule Hueworks.Control.Bootstrap.Z2MTest do
         reported_max_kelvin: 6329,
         actual_min_kelvin: 2700,
         actual_max_kelvin: 6500,
-        extended_kelvin_range: true
+        extended_warm_profile_id: profile.id
       })
 
     upper =
@@ -350,7 +353,7 @@ defmodule Hueworks.Control.Bootstrap.Z2MTest do
         reported_max_kelvin: 6329,
         actual_min_kelvin: 2700,
         actual_max_kelvin: 6500,
-        extended_kelvin_range: true
+        extended_warm_profile_id: profile.id
       })
 
     group =

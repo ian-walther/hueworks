@@ -42,6 +42,7 @@ defmodule HueworksWeb.ConfigComponents do
         {:general, "General", "/config/general"},
         {:bridges, "Bridges", "/config/bridges"},
         {:light_states, "Light States", "/config/light-states"},
+        {:warm_profiles, "Warm Profiles", "/config/warm-profiles"},
         {:integrations, "Integrations", "/config/integrations"}
       ])
 

@@ -76,6 +76,7 @@ defmodule Hueworks.Subscription.Z2MEventStream.Connection do
     use Tortoise.Handler
 
     alias Hueworks.Control.GroupState
+    alias Hueworks.Control.Indexes
     alias Hueworks.Control.State
     alias Hueworks.Control.StateParser
     alias Hueworks.Control.Z2MTopology
@@ -129,10 +130,19 @@ defmodule Hueworks.Subscription.Z2MEventStream.Connection do
     def terminate(_reason, _state), do: :ok
 
     defp handle_entity_state(entity_source_id, payload, state) do
+      state =
+        if Indexes.version(state.bridge_id) == state.index_version, do: state, else: reload(state)
+
       case lookup_and_put(entity_source_id, payload, state) do
         {:hit, state} -> state
         :miss -> maybe_refresh_and_retry(entity_source_id, payload, state)
       end
+    end
+
+    defp reload(state) do
+      state
+      |> Map.merge(Z2MTopology.load_indexes(state.bridge_id))
+      |> Map.put(:last_refresh_at, System.monotonic_time(:millisecond))
     end
 
     defp maybe_refresh_and_retry(entity_source_id, payload, state) do
@@ -141,10 +151,7 @@ defmodule Hueworks.Subscription.Z2MEventStream.Connection do
       if now - state.last_refresh_at < @index_refresh_ms do
         state
       else
-        refreshed =
-          state
-          |> Map.merge(Z2MTopology.load_indexes(state.bridge_id))
-          |> Map.put(:last_refresh_at, now)
+        refreshed = reload(state)
 
         case lookup_and_put(entity_source_id, payload, refreshed) do
           {:hit, refreshed} -> refreshed

@@ -16,7 +16,7 @@ defmodule Hueworks.Control.LightStateSemantics do
   def diff_state(actual, desired, opts) when is_map(actual) and is_map(desired) do
     desired
     |> Enum.reduce(%{}, fn {key, value}, acc ->
-      if values_equal?(key, value, Map.get(actual, key), opts) do
+      if observed?(actual, key, value, opts) do
         acc
       else
         Map.put(acc, key, value)
@@ -32,7 +32,7 @@ defmodule Hueworks.Control.LightStateSemantics do
   def diverging_keys(expected, actual, opts) when is_map(expected) and is_map(actual) do
     expected
     |> Enum.reduce([], fn {key, expected_value}, acc ->
-      if values_equal?(key, expected_value, Map.get(actual, key), opts) do
+      if observed?(actual, key, expected_value, opts) do
         acc
       else
         [key | acc]
@@ -73,6 +73,11 @@ defmodule Hueworks.Control.LightStateSemantics do
   defp key_aliases(:power), do: [:power, "power"]
   defp key_aliases(:x), do: [:x, "x"]
   defp key_aliases(:y), do: [:y, "y"]
+
+  defp observed?(actual, key, desired, opts) do
+    values_equal?(key, desired, Map.get(actual, key), opts) or
+      (key == :kelvin and desired in Map.get(actual, :kelvin_matches, []))
+  end
 
   defp values_equal?(_key, desired, actual, _opts) when desired == actual, do: true
 
@@ -200,6 +205,7 @@ defmodule Hueworks.Control.LightStateSemantics do
   defp drop_kelvin(desired) when is_map(desired) do
     desired
     |> Map.delete(:kelvin)
+    |> Map.delete(:kelvin_matches)
   end
 
   defp drop_xy(desired) when is_map(desired) do
@@ -222,7 +228,7 @@ defmodule Hueworks.Control.LightStateSemantics do
         drop_kelvin(attrs)
 
       incoming_has_kelvin?(incoming_attrs) ->
-        drop_xy(attrs)
+        attrs |> drop_xy() |> Map.delete(:kelvin_matches)
 
       true ->
         attrs

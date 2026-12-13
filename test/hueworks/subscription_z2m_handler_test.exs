@@ -1,11 +1,24 @@
 defmodule Hueworks.Subscription.Z2MHandlerTest do
   use Hueworks.DataCase, async: false
 
-  alias Hueworks.Control.HomeAssistantPayload
   alias Hueworks.Control.State
+  alias Hueworks.Kelvin
   alias Hueworks.Repo
-  alias Hueworks.Schemas.{Group, Light, Area}
+  alias Hueworks.Schemas.{ExtendedWarmProfile, Group, Light, Area}
   alias Hueworks.Subscription.Z2MEventStream.Connection.Handler
+
+  import Hueworks.ExtendedWarmFixtures
+
+  # Several test lights can share a single profile.
+  defp warm_profile_id do
+    case Repo.get_by(ExtendedWarmProfile, name: warm_profile().name) do
+      nil -> insert_warm_profile!().id
+      profile -> profile.id
+    end
+  end
+
+  defp sample_xy(kelvin),
+    do: Kelvin.extended_xy(%{extended_warm_profile: warm_profile()}, kelvin)
 
   setup do
     if :ets.whereis(:hueworks_control_state) != :undefined do
@@ -133,15 +146,16 @@ defmodule Hueworks.Subscription.Z2MHandlerTest do
         source_id: "cabinet_strip",
         bridge_id: bridge.id,
         area_id: area.id,
+        supports_color: true,
         supports_temp: true,
         reported_min_kelvin: 2000,
         reported_max_kelvin: 6329,
         actual_min_kelvin: 2700,
         actual_max_kelvin: 6500,
-        extended_kelvin_range: true
+        extended_warm_profile_id: warm_profile_id()
       })
 
-    {x, y} = HomeAssistantPayload.extended_xy(2000)
+    {x, y} = sample_xy(2000)
 
     {:ok, state} = Handler.init([bridge.id, "zigbee2mqtt"])
 
@@ -178,15 +192,16 @@ defmodule Hueworks.Subscription.Z2MHandlerTest do
         source_id: "cabinet_midrange",
         bridge_id: bridge.id,
         area_id: area.id,
+        supports_color: true,
         supports_temp: true,
         reported_min_kelvin: 2000,
         reported_max_kelvin: 6329,
         actual_min_kelvin: 2700,
         actual_max_kelvin: 6500,
-        extended_kelvin_range: true
+        extended_warm_profile_id: warm_profile_id()
       })
 
-    {x, y} = HomeAssistantPayload.extended_xy(2000)
+    {x, y} = sample_xy(2000)
 
     {:ok, state} = Handler.init([bridge.id, "zigbee2mqtt"])
 
@@ -224,15 +239,16 @@ defmodule Hueworks.Subscription.Z2MHandlerTest do
         source_id: "cabinet_crossover",
         bridge_id: bridge.id,
         area_id: area.id,
+        supports_color: true,
         supports_temp: true,
         reported_min_kelvin: 2000,
         reported_max_kelvin: 6329,
         actual_min_kelvin: 2700,
         actual_max_kelvin: 6500,
-        extended_kelvin_range: true
+        extended_warm_profile_id: warm_profile_id()
       })
 
-    {x, y} = HomeAssistantPayload.extended_xy(2681)
+    {x, y} = sample_xy(2681)
 
     {:ok, state} = Handler.init([bridge.id, "zigbee2mqtt"])
 
@@ -270,10 +286,11 @@ defmodule Hueworks.Subscription.Z2MHandlerTest do
         source_id: "cabinet_floor",
         bridge_id: bridge.id,
         area_id: area.id,
+        supports_color: true,
         supports_temp: true,
         reported_min_kelvin: 2288,
         reported_max_kelvin: 6500,
-        extended_kelvin_range: true
+        extended_warm_profile_id: warm_profile_id()
       })
 
     {:ok, state} = Handler.init([bridge.id, "zigbee2mqtt"])
@@ -310,12 +327,13 @@ defmodule Hueworks.Subscription.Z2MHandlerTest do
         source_id: "grouped_cabinet",
         bridge_id: bridge.id,
         area_id: area.id,
+        supports_color: true,
         supports_temp: true,
         reported_min_kelvin: 2000,
         reported_max_kelvin: 6329,
         actual_min_kelvin: 2700,
         actual_max_kelvin: 6500,
-        extended_kelvin_range: true
+        extended_warm_profile_id: warm_profile_id()
       })
 
     group =
@@ -451,12 +469,13 @@ defmodule Hueworks.Subscription.Z2MHandlerTest do
         source_id: "mapped_lower_cabinet",
         bridge_id: bridge.id,
         area_id: area.id,
+        supports_color: true,
         supports_temp: true,
         reported_min_kelvin: 2000,
         reported_max_kelvin: 6329,
         actual_min_kelvin: 2700,
         actual_max_kelvin: 6500,
-        extended_kelvin_range: true
+        extended_warm_profile_id: warm_profile_id()
       })
 
     upper =
@@ -466,12 +485,13 @@ defmodule Hueworks.Subscription.Z2MHandlerTest do
         source_id: "mapped_upper_cabinet",
         bridge_id: bridge.id,
         area_id: area.id,
+        supports_color: true,
         supports_temp: true,
         reported_min_kelvin: 2000,
         reported_max_kelvin: 6329,
         actual_min_kelvin: 2700,
         actual_max_kelvin: 6500,
-        extended_kelvin_range: true
+        extended_warm_profile_id: warm_profile_id()
       })
 
     group =
@@ -528,15 +548,16 @@ defmodule Hueworks.Subscription.Z2MHandlerTest do
         source_id: "midrange_cabinet",
         bridge_id: bridge.id,
         area_id: area.id,
+        supports_color: true,
         supports_temp: true,
         reported_min_kelvin: 2000,
         reported_max_kelvin: 6329,
         actual_min_kelvin: 2700,
         actual_max_kelvin: 6500,
-        extended_kelvin_range: true
+        extended_warm_profile_id: warm_profile_id()
       })
 
-    {x, y} = HomeAssistantPayload.extended_xy(2200)
+    {x, y} = sample_xy(2200)
 
     {:ok, state} = Handler.init([bridge.id, "zigbee2mqtt"])
 

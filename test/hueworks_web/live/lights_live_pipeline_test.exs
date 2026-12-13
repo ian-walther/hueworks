@@ -2,6 +2,7 @@ defmodule Hueworks.LightsLivePipelineTest do
   use HueworksWeb.ConnCase, async: false
 
   import Phoenix.LiveViewTest
+  import Hueworks.ExtendedWarmFixtures
 
   alias Hueworks.AppSettings
   alias Hueworks.ActiveScenes
@@ -9,6 +10,7 @@ defmodule Hueworks.LightsLivePipelineTest do
   alias Hueworks.Control.{DesiredState, Executor, ManualBaseline, State}
   alias Hueworks.Scenes
   alias Hueworks.Repo
+  alias HueworksWeb.LightsLive.Editor
 
   alias Hueworks.Schemas.{
     Group,
@@ -803,12 +805,13 @@ defmodule Hueworks.LightsLivePipelineTest do
     assert rendered =~ "Actual max kelvin"
   end
 
-  test "extended-range z2m light keeps displayed low kelvin when ambiguous control-state update snaps upward",
+  test "a native report replaces the last simulated temperature at the crossover",
        %{
          conn: conn,
          executor_server: executor_server
        } do
     area = Repo.insert!(%Area{name: "Media"})
+    profile = insert_warm_profile!(2000, 2700)
 
     bridge =
       insert_bridge!(%{
@@ -827,9 +830,10 @@ defmodule Hueworks.LightsLivePipelineTest do
         bridge_id: bridge.id,
         area_id: area.id,
         supports_temp: true,
+        supports_color: true,
         reported_min_kelvin: 2288,
         reported_max_kelvin: 6500,
-        extended_kelvin_range: true
+        extended_warm_profile_id: profile.id
       })
 
     clear_light_states(light.id)
@@ -853,7 +857,7 @@ defmodule Hueworks.LightsLivePipelineTest do
 
     send(view.pid, {:control_state, :light, light.id, %{kelvin: 2700}})
 
-    assert render(view) =~ "2000K"
+    assert render(view) =~ "2700K"
   end
 
   test "light edit modal title uses display_name when present", %{conn: conn} do
@@ -1038,6 +1042,263 @@ defmodule Hueworks.LightsLivePipelineTest do
     |> render_submit(%{"ha_export_mode" => "light"})
 
     assert Repo.get!(Light, light.id).ha_export_mode == :light
+  end
+
+  describe "warm profile assignment" do
+    test "a temperature-only lamp cannot be assigned simulated white", %{conn: conn} do
+      profile = insert_warm_profile!()
+      %{light: light} = z2m_strip(%{supports_color: false})
+      {:ok, view, _} = live(conn, "/lights")
+      open_light_dialog(view, light)
+      refute has_element?(view, "#extended_warm_profile_id")
+      assert render(view) =~ "Actual min kelvin"
+
+      assert {:error, _} =
+               Editor.save("light", light.id, %{"extended_warm_profile_id" => "#{profile.id}"})
+    end
+
+    test "an open light card follows profile minimum edits", %{conn: conn} do
+      profile = insert_warm_profile!()
+      %{light: light} = z2m_strip(%{extended_warm_profile_id: profile.id})
+      {:ok, view, _} = live(conn, "/lights")
+      assert has_element?(view, "#light-#{light.id} input[min='2000']")
+      {:ok, _} = Hueworks.ExtendedWarmProfiles.update_profile(profile, %{min_kelvin: 1800})
+      assert has_element?(view, "#light-#{light.id} input[min='1800']")
+    end
+
+    test "lights and groups keep omitted calibration fields and clear explicitly blank ones" do
+      profile = insert_warm_profile!()
+      calibration = %{actual_min_kelvin: 3000, actual_max_kelvin: 6400}
+      %{light: light, bridge: bridge, area: area} = z2m_strip(calibration)
+
+      group =
+        %Group{
+          name: "Strips",
+          source: :z2m,
+          source_id: "strips",
+          bridge_id: bridge.id,
+          area_id: area.id,
+          supports_color: true,
+          supports_temp: true
+        }
+        |> struct!(calibration)
+        |> Repo.insert!()
+
+      for {type, entity} <- [{"light", light}, {"group", group}] do
+        assert {:ok, assigned} =
+                 Editor.save(type, entity.id, %{"extended_warm_profile_id" => "#{profile.id}"})
+
+        assert assigned.actual_min_kelvin == 3000
+        assert assigned.actual_max_kelvin == 6400
+
+        assert {:ok, cleared} =
+                 Editor.save(type, entity.id, %{
+                   "actual_min_kelvin" => "",
+                   "actual_max_kelvin" => ""
+                 })
+
+        assert is_nil(cleared.actual_min_kelvin)
+        assert is_nil(cleared.actual_max_kelvin)
+        assert cleared.extended_warm_profile_id == profile.id
+      end
+    end
+
+    test "a Z2M light's dialog assigns and clears a warm profile", %{conn: conn} do
+      profile = insert_warm_profile!()
+      %{light: light} = z2m_strip(%{})
+
+      {:ok, view, _html} = live(conn, "/lights")
+      refute has_element?(view, "#light-#{light.id} input[min='2000']")
+
+      open_light_dialog(view, light)
+
+      assert has_element?(
+               view,
+               "#extended_warm_profile_id option[value='#{profile.id}']",
+               profile.name
+             )
+
+      assert render(view) =~ "native range only"
+
+      view
+      |> element("form[phx-submit='save_edit_fields']")
+      |> render_change(%{"extended_warm_profile_id" => "#{profile.id}"})
+
+      assert render(view) =~ "Color from 2000K up to the 2700K crossover"
+
+      view
+      |> element("form[phx-submit='save_edit_fields']")
+      |> render_submit(%{"extended_warm_profile_id" => "#{profile.id}"})
+
+      assert Repo.get!(Light, light.id).extended_warm_profile_id == profile.id
+      assert has_element?(view, "#light-#{light.id} input[min='2000']")
+
+      open_light_dialog(view, light)
+
+      assert has_element?(
+               view,
+               "#extended_warm_profile_id option[value='#{profile.id}'][selected]"
+             )
+
+      view
+      |> element("form[phx-submit='save_edit_fields']")
+      |> render_submit(%{"extended_warm_profile_id" => ""})
+
+      assert Repo.get!(Light, light.id).extended_warm_profile_id == nil
+    end
+
+    test "a Hue light's dialog offers no warm profile", %{conn: conn} do
+      area = Repo.insert!(%Area{name: "Den"})
+
+      bridge =
+        insert_bridge!(%{
+          name: "Hue",
+          type: :hue,
+          host: "192.168.1.91",
+          credentials: %{"api_key" => "k"}
+        })
+
+      light =
+        Repo.insert!(%Light{
+          name: "Bulb",
+          display_name: "Bulb",
+          source: :hue,
+          source_id: "bulb",
+          bridge_id: bridge.id,
+          area_id: area.id
+        })
+
+      {:ok, view, _html} = live(conn, "/lights")
+      open_light_dialog(view, light)
+
+      refute has_element?(view, "#extended_warm_profile_id")
+    end
+
+    test "the dialog warns when native white starts above the profile crossover", %{conn: conn} do
+      %{light: light} = z2m_strip(%{reported_min_kelvin: 3000})
+      profile = insert_warm_profile!(1800, 2700)
+
+      {:ok, view, _html} = live(conn, "/lights")
+      open_light_dialog(view, light)
+
+      html =
+        view
+        |> element("form[phx-submit='save_edit_fields']")
+        |> render_change(%{"extended_warm_profile_id" => "#{profile.id}"})
+
+      assert html =~ "Color from 1800K up to the 3000K crossover"
+      assert html =~ "The native range starts at 3000K, above this profile&#39;s 2700K crossover"
+    end
+
+    test "equal curves under different names agree, but a different native floor matters" do
+      profile = insert_warm_profile!()
+      {:ok, other} = Hueworks.ExtendedWarmProfiles.duplicate_profile(profile.id)
+      %{light: light} = z2m_strip(%{extended_warm_profile_id: profile.id})
+      {:ok, assigns} = Editor.open_assigns("light", light.id)
+      member = %{light | extended_warm_profile_id: other.id, extended_warm_profile: other}
+      group = %{assigns | edit_group_members: [member]}
+      assert Editor.profile_notes(group) == []
+      changed = %{member | actual_min_kelvin: 3100}
+      assert [note] = Editor.profile_notes(%{group | edit_group_members: [changed]})
+      assert note =~ changed.display_name
+    end
+
+    test "a group's dialog names members on a different profile", %{conn: conn} do
+      profile = insert_warm_profile!()
+
+      %{light: profiled, bridge: bridge, area: area} =
+        z2m_strip(%{extended_warm_profile_id: profile.id})
+
+      plain =
+        Repo.insert!(%Light{
+          name: "Plain strip",
+          display_name: "Plain strip",
+          source: :z2m,
+          source_id: "plain_strip",
+          bridge_id: bridge.id,
+          area_id: area.id,
+          reported_min_kelvin: 2700,
+          reported_max_kelvin: 6500,
+          supports_color: true,
+          supports_temp: true
+        })
+
+      group =
+        Repo.insert!(%Group{
+          name: "Strips",
+          display_name: "Strips",
+          source: :z2m,
+          source_id: "strips",
+          bridge_id: bridge.id,
+          area_id: area.id,
+          reported_min_kelvin: 2700,
+          reported_max_kelvin: 6500,
+          supports_color: true,
+          supports_temp: true
+        })
+
+      Repo.insert!(%GroupLight{group_id: group.id, light_id: profiled.id})
+      Repo.insert!(%GroupLight{group_id: group.id, light_id: plain.id})
+
+      {:ok, view, _html} = live(conn, "/lights")
+
+      view
+      |> element("#group-#{group.id} button[aria-label='Edit group name']")
+      |> render_click()
+
+      assert render(view) =~
+               "Members with different temperature settings: Counter strip (Warm 2000-2700K)"
+
+      html =
+        view
+        |> element("form[phx-submit='save_edit_fields']")
+        |> render_change(%{"extended_warm_profile_id" => "#{profile.id}"})
+
+      assert html =~ "Members with different temperature settings: Plain strip (none)"
+      refute html =~ "Counter strip (Warm"
+    end
+  end
+
+  defp z2m_strip(attrs) do
+    area = Repo.insert!(%Area{name: "Kitchen"})
+
+    bridge =
+      insert_bridge!(%{
+        name: "Z2M",
+        type: :z2m,
+        host: "192.168.1.92",
+        credentials: %{"base_topic" => "zigbee2mqtt", "broker_port" => 1883}
+      })
+
+    light =
+      Repo.insert!(
+        struct(
+          Light,
+          Map.merge(
+            %{
+              name: "Counter strip",
+              display_name: "Counter strip",
+              source: :z2m,
+              source_id: "counter_strip",
+              bridge_id: bridge.id,
+              area_id: area.id,
+              supports_color: true,
+              supports_temp: true,
+              reported_min_kelvin: 2700,
+              reported_max_kelvin: 6500
+            },
+            attrs
+          )
+        )
+      )
+
+    %{light: light, bridge: bridge, area: area}
+  end
+
+  defp open_light_dialog(view, light) do
+    view
+    |> element("#light-#{light.id} button[aria-label='Edit light name']")
+    |> render_click()
   end
 
   test "light edit modal saves HomeKit export mode", %{conn: conn} do

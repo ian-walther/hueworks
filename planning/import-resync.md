@@ -31,7 +31,7 @@ HueWorks-authored intent must be protected by default:
 - `enabled`
 - `ha_export_mode`
 - `homekit_export_mode`
-- actual/extended Kelvin overrides
+- actual Kelvin overrides and extended-warm profile assignments
 - canonical link fields on existing rows
 - `parent_group_id`
 - scene/component references

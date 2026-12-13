@@ -129,6 +129,7 @@ defmodule Hueworks.Control.DesiredState do
     desired =
       current
       |> LightStateSemantics.merge_state(attrs)
+      |> Map.delete(:kelvin_matches)
       |> LightStateSemantics.normalize_power_off()
 
     %{txn | changes: Map.put(txn.changes, key, desired)}
@@ -211,6 +212,7 @@ defmodule Hueworks.Control.DesiredState do
     updated =
       previous
       |> LightStateSemantics.merge_state(attrs)
+      |> Map.delete(:kelvin_matches)
       |> LightStateSemantics.normalize_power_off()
 
     :ets.insert(@table, {{type, id}, updated})

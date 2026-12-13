@@ -235,6 +235,10 @@ defmodule HueworksWeb.ControlLive do
      |> close_selected_light_if_locked()}
   end
 
+  def handle_info({:bridge_calibration_changed, _bridge_id}, socket) do
+    {:noreply, assign(socket, control_entities(socket.assigns.areas))}
+  end
+
   def handle_info({:control_state, type, id, state}, socket)
       when type in [:light, :group] and is_integer(id) and is_map(state) do
     {:noreply,
@@ -580,23 +584,24 @@ defmodule HueworksWeb.ControlLive do
     """
   end
 
+  defp control_entities(areas) do
+    groups = Groups.list_controllable_groups() |> attach_group_light_ids()
+    lights = Lights.list_controllable_lights()
+    %{area_models: area_models(areas, groups, lights), groups: groups, lights: lights}
+  end
+
   defp control_assigns do
     areas = Areas.list_areas_with_children()
-    groups = Groups.list_controllable_groups()
-    lights = Lights.list_controllable_lights()
-    groups = attach_group_light_ids(groups)
+    %{groups: groups, lights: lights} = entities = control_entities(areas)
 
-    %{
-      area_models: area_models(areas, groups, lights),
+    Map.merge(entities, %{
       areas: areas,
-      groups: groups,
-      lights: lights,
       active_scene_by_area: active_scene_by_area(),
       manual_lock: manual_lock(groups, lights),
       group_state: DisplayState.build_group_state(groups),
       light_state: DisplayState.build_light_state(lights),
       verification_mode?: Hueworks.RuntimeIO.disabled?()
-    }
+    })
   end
 
   defp area_models(areas, groups, lights) do
@@ -669,12 +674,12 @@ defmodule HueworksWeb.ControlLive do
   defp update_area_control_state(assigns, area_model, attrs) do
     light_state =
       Enum.reduce(area_model.lights, assigns.light_state, fn light, acc ->
-        Map.update(acc, light.id, attrs, &DisplayState.merge_light(&1, light, attrs))
+        Map.update(acc, light.id, attrs, &Map.merge(&1, attrs))
       end)
 
     group_state =
       Enum.reduce(area_model.groups, assigns.group_state, fn group, acc ->
-        Map.update(acc, group.id, attrs, &DisplayState.merge(&1, attrs))
+        Map.update(acc, group.id, attrs, &Map.merge(&1, attrs))
       end)
 
     %{light_state: light_state, group_state: group_state, status: nil}

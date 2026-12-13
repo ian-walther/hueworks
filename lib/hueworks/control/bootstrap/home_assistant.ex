@@ -31,6 +31,7 @@ defmodule Hueworks.Control.Bootstrap.HomeAssistant do
   end
 
   defp bootstrap_bridge(bridge, opts) do
+    version = Indexes.version(bridge.id)
     lights = Observations.capture(:light, Indexes.lights_by_source_id(bridge.id, :ha))
     groups = Observations.capture(:group, Indexes.groups_by_source_id(bridge.id, :ha))
     get = Keyword.get(opts, :http_get, &HTTPoison.get/3)
@@ -42,16 +43,22 @@ defmodule Hueworks.Control.Bootstrap.HomeAssistant do
 
     case result do
       {:ok, states} ->
-        Enum.each(states, fn state ->
-          hydrate(state, :light, lights)
-          hydrate(state, :group, groups)
-        end)
+        if Indexes.version(bridge.id) == version do
+          hydrate_states(states, lights, groups)
+        end
 
         :ok
 
       {:error, _reason} = error ->
         error
     end
+  end
+
+  defp hydrate_states(states, lights, groups) do
+    Enum.each(states, fn state ->
+      hydrate(state, :light, lights)
+      hydrate(state, :group, groups)
+    end)
   end
 
   defp fetch_ha_states(host, token, get) do

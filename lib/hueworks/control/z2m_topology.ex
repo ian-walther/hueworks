@@ -3,18 +3,13 @@ defmodule Hueworks.Control.Z2MTopology do
 
   import Ecto.Query, only: [from: 2]
 
+  alias Hueworks.Control.Indexes
   alias Hueworks.Repo
-  alias Hueworks.Schemas.{Group, Light}
+  alias Hueworks.Schemas.Group
 
   def load_indexes(bridge_id) do
-    lights =
-      Repo.all(
-        from(l in Light,
-          where:
-            l.bridge_id == ^bridge_id and l.source == :z2m and l.enabled == true and
-              is_nil(l.canonical_light_id)
-        )
-      )
+    version = Indexes.version(bridge_id)
+    lights_by_source_id = Indexes.lights_by_source_id(bridge_id, :z2m)
 
     groups =
       Repo.all(
@@ -24,9 +19,7 @@ defmodule Hueworks.Control.Z2MTopology do
               is_nil(g.canonical_group_id)
         )
       )
-
-    lights_by_source_id =
-      Enum.reduce(lights, %{}, fn light, acc -> Map.put(acc, light.source_id, light) end)
+      |> Repo.preload(:extended_warm_profile)
 
     groups_by_source_id =
       Enum.reduce(groups, %{}, fn group, acc -> Map.put(acc, group.source_id, group) end)
@@ -44,6 +37,7 @@ defmodule Hueworks.Control.Z2MTopology do
       end)
 
     %{
+      index_version: version,
       lights_by_source_id: lights_by_source_id,
       groups_by_source_id: groups_by_source_id,
       group_member_lights: group_member_lights,

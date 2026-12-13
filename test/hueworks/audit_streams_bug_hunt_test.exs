@@ -361,7 +361,7 @@ defmodule Hueworks.AuditStreamsBugHuntTest do
   # -- BH-OBS-22 / BH-OBS-23: Zigbee2MQTT decoding ---------------------------------------
 
   @extended %{
-    extended_kelvin_range: true,
+    extended_warm_profile: Hueworks.Kelvin.ExtendedWarm.defaults(),
     supports_temp: true,
     supports_color: true,
     actual_min_kelvin: 2700,
@@ -370,12 +370,8 @@ defmodule Hueworks.AuditStreamsBugHuntTest do
     reported_max_kelvin: 6329
   }
 
-  # Below its boundary an extended-range light is sent an xy on the black-body locus, not a
-  # color_temp. StateParser.z2m_color_report?/2 reads an `xy` report from such a light as
-  # that Kelvin, but treats every `hs` report as a color, so a device that echoes the xy
-  # command in hs mode is observed as a color and never converges on the Kelvin that was
-  # sent. The rule must still let a real color shown in hs mode read as a color (the third
-  # control). Whether any real device reports hs here is not known.
+  # Some devices echo a white sent as xy in hs mode. The reported point, not just the
+  # mode, distinguishes that echo from a saturated color.
   test "an extended-range light that reports hs after a low-Kelvin command is observed as that Kelvin" do
     desired = %{power: :on, kelvin: 2300}
     sent = Z2MPayload.action_payload({:set_state, desired}, @extended)
@@ -394,7 +390,7 @@ defmodule Hueworks.AuditStreamsBugHuntTest do
     assert LightStateSemantics.diff_state(StateParser.z2m_state(echo.("xy"), @extended), desired) ==
              %{}
 
-    ordinary = Map.delete(@extended, :extended_kelvin_range)
+    ordinary = Map.delete(@extended, :extended_warm_profile)
     assert %{x: _, y: _} = StateParser.z2m_state(echo.("hs"), ordinary)
 
     red = %{
@@ -416,12 +412,7 @@ defmodule Hueworks.AuditStreamsBugHuntTest do
 
   @colors [{0.6942, 0.2963}, {0.1355, 0.0399}]
 
-  # For a light with extended_kelvin_range: true, StateParser reads any `xy` report as a
-  # Kelvin: raw_extended_xy_kelvin/2 calls Kelvin.inverse_extended_xy/3, which returns the
-  # nearest point of the extended-white curve however far away the xy is. Zigbee2MQTT's
-  # default color_sync publishes a color_temp next to every color, so a red light is stored
-  # as %{kelvin: 2000} and no color. The controls are the whites HueWorks itself sends
-  # below the boundary (Kelvin.extended_xy/2), which must keep reading as their Kelvin.
+  # A synced color_temp does not make an arbitrary xy a simulated white.
   test "an extended-range Zigbee2MQTT light showing a color is observed as that color" do
     for kelvin <- [2000, 2200, 2400, 2600, 2690] do
       {x, y} = Kelvin.extended_xy(@extended, kelvin)
@@ -439,7 +430,7 @@ defmodule Hueworks.AuditStreamsBugHuntTest do
              "the extended white for #{kelvin} K was observed as #{inspect(observed)}"
     end
 
-    ordinary = Map.delete(@extended, :extended_kelvin_range)
+    ordinary = Map.delete(@extended, :extended_warm_profile)
 
     assert StateParser.z2m_state(color_report(0.6942, 0.2963, 500), ordinary) ==
              %{power: :on, x: 0.6942, y: 0.2963}

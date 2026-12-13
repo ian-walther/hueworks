@@ -1,13 +1,13 @@
 defmodule Hueworks.Control.AreaSnapshot do
   @moduledoc false
 
-  import Ecto.Query, only: [from: 2]
+  import Ecto.Query, only: [from: 2, subquery: 1]
 
-  alias Hueworks.Control.DesiredState
+  alias Hueworks.Control.{DesiredState, DispatchTarget}
   alias Hueworks.Control.State, as: PhysicalState
   alias Hueworks.Import.GroupCompleteness
   alias Hueworks.Repo
-  alias Hueworks.Schemas.{Bridge, Group, GroupLight, Light}
+  alias Hueworks.Schemas.{Bridge, ExtendedWarmProfile, Group, GroupLight, Light}
 
   # Lights and groups on a disabled bridge are left out: disabled means off, so nothing is
   # planned or sent for them (`executor_dispatch_rejected ... :bridge_disabled` would repeat
@@ -17,23 +17,13 @@ defmodule Hueworks.Control.AreaSnapshot do
   def load(area_id) when is_integer(area_id) do
     area_lights =
       Repo.all(
-        from(l in Light,
+        from(l in subquery(DispatchTarget.projection(Light)),
           join: b in Bridge,
           on: b.id == l.bridge_id,
+          left_join: p in ExtendedWarmProfile,
+          on: p.id == l.extended_warm_profile_id,
           where: l.area_id == ^area_id and b.enabled == true,
-          select: %{
-            id: l.id,
-            bridge_id: l.bridge_id,
-            supports_brightness: l.supports_brightness,
-            supports_color: l.supports_color,
-            supports_temp: l.supports_temp,
-            reported_min_kelvin: l.reported_min_kelvin,
-            reported_max_kelvin: l.reported_max_kelvin,
-            actual_min_kelvin: l.actual_min_kelvin,
-            actual_max_kelvin: l.actual_max_kelvin,
-            extended_min_kelvin: l.extended_min_kelvin,
-            extended_kelvin_range: l.extended_kelvin_range
-          }
+          select: merge(l, %{extended_warm_profile: p})
         )
       )
 
@@ -62,23 +52,17 @@ defmodule Hueworks.Control.AreaSnapshot do
   end
 
   defp load_group_memberships(area_id) do
+    # Calibration and profile let the planner compare a group's temperature
+    # command with its members' before letting it stand in for them.
     groups =
       Repo.all(
-        from(g in Group,
+        from(g in subquery(DispatchTarget.projection(Group)),
           join: b in Bridge,
           on: b.id == g.bridge_id,
+          left_join: p in ExtendedWarmProfile,
+          on: p.id == g.extended_warm_profile_id,
           where: g.area_id == ^area_id and b.enabled == true,
-          select: %{
-            id: g.id,
-            bridge_id: g.bridge_id,
-            metadata: g.metadata,
-            reported_min_kelvin: g.reported_min_kelvin,
-            reported_max_kelvin: g.reported_max_kelvin,
-            actual_min_kelvin: g.actual_min_kelvin,
-            actual_max_kelvin: g.actual_max_kelvin,
-            extended_min_kelvin: g.extended_min_kelvin,
-            extended_kelvin_range: g.extended_kelvin_range
-          }
+          select: merge(g, %{extended_warm_profile: p})
         )
       )
       # A bridge applies a group command to every real member, so a group with members
@@ -94,22 +78,11 @@ defmodule Hueworks.Control.AreaSnapshot do
           select: {gl.group_id, gl.light_id}
         )
       )
+      |> Enum.group_by(&elem(&1, 0), &elem(&1, 1))
 
-    base =
-      Enum.map(groups, fn group ->
-        group
-        |> Map.delete(:metadata)
-        |> Map.put(:lights, MapSet.new())
-      end)
-
-    Enum.reduce(memberships, base, fn {group_id, light_id}, acc ->
-      Enum.map(acc, fn group ->
-        if group.id == group_id do
-          %{group | lights: MapSet.put(group.lights, light_id)}
-        else
-          group
-        end
-      end)
+    Enum.map(groups, fn group ->
+      members = memberships |> Map.get(group.id, []) |> MapSet.new()
+      Map.put(group, :lights, members)
     end)
   end
 end

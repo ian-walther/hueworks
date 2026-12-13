@@ -1074,7 +1074,7 @@ defmodule Hueworks.HomeKitTest do
     refute_receive {:hap_started, _names}
 
     {:ok, _updated} =
-      Lights.update_display_name(light, %{
+      Lights.update_settings(light, %{
         display_name: "Kitchen Task",
         homekit_export_mode: :switch
       })

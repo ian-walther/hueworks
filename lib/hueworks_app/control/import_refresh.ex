@@ -1,8 +1,9 @@
 defmodule Hueworks.Control.ImportRefresh do
   @moduledoc """
-  Reconciles a bridge's runtime after a committed import, independently of the caller.
-  One task per bridge runs at a time; another import during a refresh schedules a
-  second pass over the latest model. Failures retry without changing import status.
+  Reconciles a bridge's runtime after a committed import,
+  independently of the caller. One task per bridge runs at a time; another change
+  during a refresh schedules a second pass over the latest model. Failures retry
+  without changing import status.
   """
   use GenServer
   require Logger

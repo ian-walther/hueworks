@@ -157,7 +157,7 @@ defmodule Hueworks.AuditHaExportBugHuntTest do
 
     # Control, BH-HAX-3's rule: disabling an exported light removes it from Home Assistant.
     assert {:ok, %Light{enabled: false}} =
-             Lights.update_display_name(to_disable, %{enabled: false})
+             Lights.update_settings(to_disable, %{enabled: false})
 
     :sys.get_state(Export)
     assert last_published(discovery_topic) == ""

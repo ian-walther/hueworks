@@ -103,8 +103,7 @@ defmodule Hueworks.ParityRoundtripBugHuntTest do
       reported_max_kelvin: 6329,
       actual_min_kelvin: 2700,
       actual_max_kelvin: 6500,
-      extended_min_kelvin: nil,
-      extended_kelvin_range: true
+      extended_warm_profile: Hueworks.Kelvin.ExtendedWarm.defaults()
     }
 
     test "a color temperature above the extended boundary converges on its own echo" do

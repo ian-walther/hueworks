@@ -8,8 +8,8 @@ defmodule Hueworks.Control.Planner do
   alias Hueworks.Control.Planner.Action
   alias Hueworks.Control.Planner.Context
   alias Hueworks.Control.AreaSnapshot
+  alias Hueworks.Control.GroupTemperature
   alias Hueworks.Control.Transition
-  alias Hueworks.Kelvin
 
   @brightness_tolerance 2
   @temperature_physical_mired_tolerance 1
@@ -65,14 +65,11 @@ defmodule Hueworks.Control.Planner do
           candidate_ids: candidate_ids |> MapSet.to_list() |> Enum.sort()
         )
 
-        # The encoders read a Kelvin profile only to convert a Kelvin, so calibration can
-        # change what a group command sends only when the partition carries one.
         groups =
-          context.group_memberships
-          |> Enum.filter(&(&1.bridge_id == bridge_id))
-          |> Enum.filter(
-            &(not Map.has_key?(desired, :kelvin) or calibration_matches_members?(&1, context))
-          )
+          Enum.filter(context.group_memberships, fn group ->
+            group.bridge_id == bridge_id and MapSet.subset?(group.lights, candidate_ids) and
+              same_temperature_command?(group, desired, context)
+          end)
 
         {group_actions, remaining} =
           plan_groups(
@@ -98,7 +95,6 @@ defmodule Hueworks.Control.Planner do
             context
           )
       end)
-      |> Enum.map(&Action.attach_revisions(&1, context.desired_revisions_by_light))
 
     log_trace(trace, "planner_output",
       area_id: context.area_id,
@@ -117,7 +113,7 @@ defmodule Hueworks.Control.Planner do
          desired,
          context
        ) do
-    case pick_group(groups, candidate_set, remaining_diff) do
+    case pick_group(groups, remaining_diff) do
       nil ->
         {[], remaining_diff}
 
@@ -151,62 +147,41 @@ defmodule Hueworks.Control.Planner do
           )
 
         {[
-           Action.group(
-             group.id,
+           Action.new(
+             {:group, group.id},
              group.bridge_id,
              desired,
              group.lights,
              apply_opts,
-             context.operation,
-             context.group_candidate_light_ids
+             context
            )
            | rest
          ], final_remaining}
     end
   end
 
-  # A group command for a Kelvin is encoded from the group row's own Kelvin profile, so it
-  # must produce what each member's own command would. A group is used for one only when
-  # every member in the planned Area with color temperature shares the profile the encoder
-  # uses: the actual range, whether the extended range is on, and with it on the extended
-  # minimum as `Kelvin.extended_min_kelvin/1` reads it (blank is 2000). Reported ranges
-  # matter only once anything is calibrated: import aggregates an uncalibrated group's range
-  # from its members.
-  @actual_fields [:actual_min_kelvin, :actual_max_kelvin]
-  @reported_fields [:reported_min_kelvin, :reported_max_kelvin]
-
-  defp calibration_matches_members?(group, context) do
-    context.area_lights
-    |> Enum.filter(&(MapSet.member?(group.lights, &1.id) and Map.get(&1, :supports_temp) == true))
-    |> Enum.all?(&same_kelvin_profile?(group, &1))
-  end
-
-  defp same_kelvin_profile?(group, light) do
-    calibrated? = calibrated?(group) or calibrated?(light)
-
-    Enum.all?(@actual_fields, &(Map.get(group, &1) == Map.get(light, &1))) and
-      extended?(group) == extended?(light) and
-      (not extended?(group) or
-         Kelvin.extended_min_kelvin(group) == Kelvin.extended_min_kelvin(light)) and
-      (not calibrated? or Enum.all?(@reported_fields, &(Map.get(group, &1) == Map.get(light, &1))))
-  end
-
-  # An extended minimum alone cannot change the encoding while the extended range is off.
-  defp calibrated?(entity) do
-    extended?(entity) or Enum.any?(@actual_fields, &(not is_nil(Map.get(entity, &1))))
-  end
-
-  defp extended?(entity), do: Map.get(entity, :extended_kelvin_range) == true
-
-  defp pick_group(groups, candidate_set, remaining_diff) do
+  defp pick_group(groups, remaining_diff) do
     groups
-    |> Enum.filter(fn group ->
-      MapSet.size(group.lights) > 0 and MapSet.subset?(group.lights, candidate_set) and
-        not MapSet.disjoint?(group.lights, remaining_diff)
-    end)
-    |> Enum.sort_by(fn group -> -MapSet.size(group.lights) end)
-    |> List.first()
+    |> Enum.reject(&MapSet.disjoint?(&1.lights, remaining_diff))
+    |> Enum.max_by(&MapSet.size(&1.lights), fn -> nil end)
   end
+
+  defp same_temperature_command?(group, %{kelvin: _} = desired, context) do
+    members = Enum.map(group.lights, &Context.light(context, &1))
+    same? = GroupTemperature.matches_members?(group, members, desired)
+
+    unless same? do
+      log_trace(context.trace, "planner_group_skipped",
+        group_id: group.id,
+        reason: :temperature_command_mismatch,
+        kelvin: LightStateSemantics.kelvin_value(desired)
+      )
+    end
+
+    same?
+  end
+
+  defp same_temperature_command?(_group, _desired, _context), do: true
 
   defp plan_lights(remaining_diff, bridge_id, desired, context) do
     remaining_diff
@@ -220,14 +195,7 @@ defmodule Hueworks.Control.Planner do
           context.physical_by_light
         )
 
-      Action.light(
-        id,
-        bridge_id,
-        desired,
-        apply_opts,
-        context.operation,
-        context.group_candidate_light_ids
-      )
+      Action.new({:light, id}, bridge_id, desired, [id], apply_opts, context)
     end)
   end
 

@@ -19,6 +19,7 @@ defmodule HueworksWeb.LightsLive do
   def mount(params, session, socket) do
     if connected?(socket) do
       Phoenix.PubSub.subscribe(Hueworks.PubSub, "control_state")
+      Phoenix.PubSub.subscribe(Hueworks.PubSub, Hueworks.DomainEvents.topic())
       Phoenix.PubSub.subscribe(Hueworks.PubSub, Hueworks.ActiveScenes.topic())
     end
 
@@ -92,6 +93,11 @@ defmodule HueworksWeb.LightsLive do
   end
 
   @impl true
+  def handle_info({:bridge_calibration_changed, _bridge_id}, socket) do
+    # Refresh slider bounds without discarding observations or open form edits.
+    {:noreply, assign(socket, Loader.entities())}
+  end
+
   def handle_info(message, socket) do
     case MessageFlow.info_updates(message, socket.assigns) do
       {:ok, updates} -> {:noreply, assign(socket, updates)}

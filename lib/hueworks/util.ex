@@ -90,8 +90,6 @@ defmodule Hueworks.Util do
   def format_integer(value) when is_integer(value), do: Integer.to_string(value)
   def format_integer(_value), do: ""
 
-  def normalize_kelvin(value), do: parse_optional_integer(value)
-
   def normalize_percent(value, min \\ 1, max \\ 100) do
     case to_number(value) do
       nil -> nil

@@ -242,6 +242,36 @@ defmodule Hueworks.HomeAssistant.ExportTest do
     assert payload["transition"] == false
   end
 
+  test "exported light discovery advertises the extended-warm profile range" do
+    area = Repo.insert!(%Area{name: "Kitchen"})
+    profile = Hueworks.ExtendedWarmFixtures.insert_warm_profile!(1800, 2700)
+
+    light =
+      Repo.insert!(%Light{
+        name: "Counter strip",
+        display_name: "Counter strip",
+        source: :z2m,
+        source_id: "counter_strip",
+        bridge_id:
+          insert_bridge!(%{name: "Z2M", type: :z2m, host: "z2m.local", credentials: %{}}).id,
+        area_id: area.id,
+        ha_export_mode: :light,
+        supports_color: true,
+        supports_temp: true,
+        reported_min_kelvin: 2700,
+        reported_max_kelvin: 6500,
+        extended_warm_profile_id: profile.id
+      })
+
+    [exported] = Hueworks.HomeAssistant.Export.Entities.list_exportable_lights()
+    assert exported.id == light.id
+
+    payload = Messages.light_discovery_payload(:light, exported, Export.export_config())
+
+    assert payload["min_kelvin"] == 1800
+    assert payload["max_kelvin"] == 6500
+  end
+
   test "presence input discovery payload exposes a writable area switch" do
     area = Repo.insert!(%Area{name: "Office"})
 
@@ -1082,7 +1112,7 @@ defmodule Hueworks.HomeAssistant.ExportTest do
     _ = :sys.get_state(Export)
     drain_published_messages()
 
-    assert {:ok, _updated} = Groups.update_display_name(parent_group, %{area_id: new_area.id})
+    assert {:ok, _updated} = Groups.update_settings(parent_group, %{area_id: new_area.id})
 
     assert_entity_area(:group, parent_group.id, new_area)
     assert_entity_area(:group, child_group.id, new_area)

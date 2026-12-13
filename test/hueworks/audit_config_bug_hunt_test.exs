@@ -362,12 +362,12 @@ defmodule Hueworks.AuditConfigForeignKeysBugHuntTest do
     Repo.delete!(gone_area)
 
     assert {:error, changeset} =
-             Hueworks.Groups.update_display_name(group, %{area_id: gone_area.id})
+             Hueworks.Groups.update_settings(group, %{area_id: gone_area.id})
 
     assert {"area_id", "does not exist"} in Util.changeset_errors(changeset)
 
     assert {:error, changeset} =
-             Hueworks.Groups.update_display_name(group, %{canonical_group_id: 987_654})
+             Hueworks.Groups.update_settings(group, %{canonical_group_id: 987_654})
 
     assert Repo.get!(Group, group.id).canonical_group_id == nil
 

@@ -103,6 +103,8 @@ defmodule Hueworks.ControlRuntimeDiagnosticsTest do
   end
 
   test "physical refresh schedules the existing bootstrap process without blocking the caller" do
+    # A refresh coalesces with an in-flight bootstrap. Join it before installing the probe.
+    assert :ok = State.bootstrap()
     original_modules = Application.get_env(:hueworks, :control_state_bootstrap_modules)
 
     Application.put_env(:hueworks, :control_state_bootstrap_modules, [
@@ -115,6 +117,8 @@ defmodule Hueworks.ControlRuntimeDiagnosticsTest do
 
     assert :ok = State.refresh()
     assert_receive {:refresh_bootstrap_started, bootstrap_pid}
+    Application.put_env(:hueworks, :control_state_bootstrap_modules, [])
     send(bootstrap_pid, :finish_refresh_bootstrap)
+    assert :ok = State.bootstrap()
   end
 end

@@ -5,6 +5,8 @@ defmodule Hueworks.Import.MaterializeTest do
   alias Hueworks.Repo
   alias Hueworks.Schemas.{Bridge, Group, GroupLight, Light, Area}
 
+  import Hueworks.ExtendedWarmFixtures
+
   setup do
     :ok = Ecto.Adapters.SQL.Sandbox.checkout(Repo)
   end
@@ -172,21 +174,28 @@ defmodule Hueworks.Import.MaterializeTest do
 
   test "reimport preserve action refreshes existing imported capabilities without touching overrides" do
     bridge = insert_bridge()
+    profile = insert_warm_profile!(2000, 2600)
 
     light =
       insert_light(bridge, %{
         source_id: "light.office_lamp",
         supports_color: true,
-        supports_temp: false,
+        supports_temp: true,
         reported_min_kelvin: 2700,
         reported_max_kelvin: 5000,
         actual_min_kelvin: 2600,
         actual_max_kelvin: 5200,
-        extended_min_kelvin: 2000,
-        extended_kelvin_range: true
+        extended_warm_profile_id: profile.id
       })
 
-    insert_group(bridge, %{source_id: "light.office_group"})
+    group =
+      insert_group(bridge, %{
+        source_id: "light.office_group",
+        supports_color: true,
+        supports_temp: true,
+        actual_min_kelvin: 2600,
+        extended_warm_profile_id: profile.id
+      })
 
     normalized = load_fixture("materialize_ha.json")
 
@@ -205,8 +214,12 @@ defmodule Hueworks.Import.MaterializeTest do
     assert light.reported_max_kelvin == 6500
     assert light.actual_min_kelvin == 2600
     assert light.actual_max_kelvin == 5200
-    assert light.extended_min_kelvin == 2000
-    assert light.extended_kelvin_range
+    assert light.extended_warm_profile_id == profile.id
+    refute Hueworks.Kelvin.extended_range(Repo.preload(light, :extended_warm_profile))
+
+    group = Repo.reload!(group)
+    assert group.actual_min_kelvin == 2600
+    assert group.extended_warm_profile_id == profile.id
   end
 
   test "reimport preserve action refreshes source names without touching display names" do

@@ -10,11 +10,10 @@ defmodule Hueworks.Subscription.HomeAssistantEventStream.Connection do
   alias Hueworks.ExternalScenes
   alias Hueworks.HomeAssistant.Host
   alias Hueworks.HomeAssistant.TokenProvider
-  alias Hueworks.Control.{GroupState, State}
+  alias Hueworks.Control.{GroupState, Indexes, State}
   alias Hueworks.Control.StateParser
   alias Hueworks.Repo
   alias Hueworks.Schemas.Group
-  alias Hueworks.Schemas.Light
 
   @refresh_interval_ms 2_000
   @default_keepalive_ms 30_000
@@ -69,11 +68,7 @@ defmodule Hueworks.Subscription.HomeAssistantEventStream.Connection do
 
   @impl true
   def handle_connect(_conn, state) do
-    lights = load_lights(state.bridge.id)
-    {groups, group_members} = load_groups(state.bridge.id, lights)
-
-    state = %{state | lights: lights, groups: groups, group_members: group_members}
-
+    state = refresh_indexes(state)
     arm_keepalive(:quiet)
     {:ok, state}
   end
@@ -202,10 +197,10 @@ defmodule Hueworks.Subscription.HomeAssistantEventStream.Connection do
   defp handle_event(_event, state), do: state
 
   defp maybe_refresh_indexes(state, entity_id) do
-    if Map.has_key?(state.lights, entity_id) or Map.has_key?(state.groups, entity_id) do
-      state
-    else
-      refresh_indexes_if_due(state)
+    cond do
+      Indexes.version(state.bridge.id) != Map.get(state, :index_version) -> refresh_indexes(state)
+      Map.has_key?(state.lights, entity_id) or Map.has_key?(state.groups, entity_id) -> state
+      true -> refresh_indexes_if_due(state)
     end
   end
 
@@ -221,16 +216,17 @@ defmodule Hueworks.Subscription.HomeAssistantEventStream.Connection do
   end
 
   defp refresh_indexes(state) do
-    lights = load_lights(state.bridge.id)
+    version = Indexes.version(state.bridge.id)
+    lights = Indexes.lights_by_source_id(state.bridge.id, :ha)
     {groups, group_members} = load_groups(state.bridge.id, lights)
 
-    %{
-      state
-      | lights: lights,
-        groups: groups,
-        group_members: group_members,
-        last_refresh_at: System.monotonic_time(:millisecond)
-    }
+    Map.merge(state, %{
+      index_version: version,
+      lights: lights,
+      groups: groups,
+      group_members: group_members,
+      last_refresh_at: System.monotonic_time(:millisecond)
+    })
   end
 
   defp refresh_due?(_now, last_refresh_at) when last_refresh_at in [nil, 0], do: true
@@ -264,17 +260,6 @@ defmodule Hueworks.Subscription.HomeAssistantEventStream.Connection do
   defp normalize_entity_ids(values) when is_list(values), do: Enum.filter(values, &is_binary/1)
   defp normalize_entity_ids(_value), do: []
 
-  defp load_lights(bridge_id) do
-    Repo.all(
-      from(l in Light,
-        where:
-          l.bridge_id == ^bridge_id and l.source == :ha and l.enabled == true and
-            is_nil(l.canonical_light_id)
-      )
-    )
-    |> Enum.reduce(%{}, fn light, acc -> Map.put(acc, light.source_id, light) end)
-  end
-
   defp load_groups(bridge_id, lights_by_source_id) do
     groups =
       Repo.all(
@@ -284,6 +269,7 @@ defmodule Hueworks.Subscription.HomeAssistantEventStream.Connection do
               is_nil(g.canonical_group_id)
         )
       )
+      |> Repo.preload(:extended_warm_profile)
 
     group_map =
       Enum.reduce(groups, %{}, fn group, acc -> Map.put(acc, group.source_id, group) end)

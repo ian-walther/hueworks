@@ -62,9 +62,15 @@ defmodule HueworksWeb.LightsLive.Loader do
     )
   end
 
+  def entities do
+    %{
+      groups: Groups.list_controllable_groups(true),
+      lights: Lights.list_controllable_lights(true, true)
+    }
+  end
+
   defp snapshot do
-    groups = Groups.list_controllable_groups(true)
-    lights = Lights.list_controllable_lights(true, true)
+    %{groups: groups, lights: lights} = entities()
 
     %{
       areas: Areas.list_areas(),

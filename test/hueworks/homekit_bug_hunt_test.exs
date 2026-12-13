@@ -294,7 +294,7 @@ defmodule Hueworks.HomeKitBugHuntTest do
         "Living Room Ceiling Recessed Light Front Left Zigbee Bulb 3 (TRADFRI LED1836G9)"
 
       assert String.length(long_name) > HAP.Characteristics.Name.max_length()
-      assert {:ok, _light} = Lights.update_display_name(light, %{display_name: long_name})
+      assert {:ok, _light} = Lights.update_settings(light, %{display_name: long_name})
 
       assert {:ok, server, _topology} = AccessoryGraph.build()
       accessory = Enum.find(server.accessories, &(&1.serial_number == "light-#{light.id}"))

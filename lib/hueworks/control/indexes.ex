@@ -10,6 +10,8 @@ defmodule Hueworks.Control.Indexes do
   alias Hueworks.Schemas.GroupLight
   alias Hueworks.Schemas.Light
   alias Hueworks.Repo
+  alias Hueworks.Scenes.Membership
+  alias HueworksApp.Cache
 
   def get_bridge!(type, host) do
     Repo.get_by!(Bridge, type: type, host: host)
@@ -86,13 +88,29 @@ defmodule Hueworks.Control.Indexes do
     }
   end
 
+  # Read before building an index. An edit during the query invalidates that
+  # snapshot too, and the next report refreshes it without reconnecting.
+  def version(bridge_id), do: Cache.get(:observation_indexes, bridge_id)
+
+  def invalidate(bridge_id), do: Cache.put(:observation_indexes, bridge_id, make_ref())
+
+  def lights_by_source_id(bridge_id, source) when source in [:ha, :z2m] do
+    from(l in Light, as: :light, where: l.bridge_id == ^bridge_id and l.source == ^source)
+    |> Membership.where_drivable()
+    |> Repo.all()
+    |> Repo.preload(:extended_warm_profile)
+    |> Map.new(&{&1.source_id, &1})
+  end
+
   def lights_by_source_id(bridge_id, source) do
     Repo.all(from(l in Light, where: l.bridge_id == ^bridge_id and l.source == ^source))
+    |> Repo.preload(:extended_warm_profile)
     |> Enum.reduce(%{}, fn light, acc -> Map.put(acc, light.source_id, light) end)
   end
 
   def groups_by_source_id(bridge_id, source) do
     Repo.all(from(g in Group, where: g.bridge_id == ^bridge_id and g.source == ^source))
+    |> Repo.preload(:extended_warm_profile)
     |> Enum.reduce(%{}, fn group, acc -> Map.put(acc, group.source_id, group) end)
   end
 

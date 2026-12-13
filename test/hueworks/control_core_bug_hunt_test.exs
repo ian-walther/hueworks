@@ -235,8 +235,7 @@ defmodule Hueworks.ControlCoreBugHuntTest do
               reported_max_kelvin: 6500,
               actual_min_kelvin: nil,
               actual_max_kelvin: nil,
-              extended_min_kelvin: nil,
-              extended_kelvin_range: nil
+              extended_warm_profile: nil
             }
           ],
           desired_by_light: %{1 => desired},
@@ -571,8 +570,7 @@ defmodule Hueworks.ControlCoreBugHuntTest do
           reported_max_kelvin: nil,
           actual_min_kelvin: nil,
           actual_max_kelvin: nil,
-          extended_min_kelvin: nil,
-          extended_kelvin_range: nil
+          extended_warm_profile: nil
         }
       ],
       desired_by_light: %{1 => %{power: :on, brightness: 80}},

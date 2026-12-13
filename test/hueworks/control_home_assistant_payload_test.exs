@@ -3,8 +3,10 @@ defmodule Hueworks.Control.HomeAssistantPayloadTest do
 
   alias Hueworks.Control.HomeAssistantPayload
 
+  import Hueworks.ExtendedWarmFixtures
+
   test "set_state includes transition seconds when configured" do
-    entity = %{source_id: "light.kitchen", extended_kelvin_range: false}
+    entity = %{source_id: "light.kitchen"}
 
     assert {"turn_on", payload} =
              HomeAssistantPayload.action_payload(
@@ -18,7 +20,7 @@ defmodule Hueworks.Control.HomeAssistantPayloadTest do
   end
 
   test "off payload includes transition seconds when configured" do
-    entity = %{source_id: "light.kitchen", extended_kelvin_range: false}
+    entity = %{source_id: "light.kitchen"}
 
     assert {"turn_off", payload} =
              HomeAssistantPayload.action_payload(
@@ -37,7 +39,7 @@ defmodule Hueworks.Control.HomeAssistantPayloadTest do
   end
 
   test "set_state uses xy_color when desired state includes color" do
-    entity = %{source_id: "light.kitchen", extended_kelvin_range: false}
+    entity = %{source_id: "light.kitchen"}
 
     assert {"turn_on", payload} =
              HomeAssistantPayload.action_payload(
@@ -55,8 +57,7 @@ defmodule Hueworks.Control.HomeAssistantPayloadTest do
   test "extended kelvin range uses configured low-end floor instead of hardcoded 2700K" do
     entity = %{
       source_id: "light.kitchen",
-      extended_kelvin_range: true,
-      extended_min_kelvin: 1800,
+      extended_warm_profile: warm_profile(1800, 3000),
       actual_min_kelvin: 3000,
       actual_max_kelvin: 6500,
       reported_min_kelvin: 2200,
@@ -74,5 +75,30 @@ defmodule Hueworks.Control.HomeAssistantPayloadTest do
 
     assert is_number(high_payload["color_temp_kelvin"])
     refute Map.has_key?(high_payload, "xy_color")
+  end
+
+  test "tuning the crossover color keeps the warm endpoint" do
+    original = %{source_id: "light.strip", extended_warm_profile: warm_profile(2000, 2700)}
+
+    tuned = %{
+      original
+      | extended_warm_profile: %{
+          original.extended_warm_profile
+          | crossover_x: 0.462,
+            crossover_y: 0.418
+        }
+    }
+
+    xy = fn entity, kelvin ->
+      {"turn_on", payload} =
+        HomeAssistantPayload.action_payload({:set_state, %{kelvin: kelvin}}, entity, %{})
+
+      payload["xy_color"]
+    end
+
+    assert xy.(original, 2000) == [0.50625, 0.42875]
+    assert xy.(original, 2200) == [0.49275, 0.437168]
+    assert xy.(tuned, 2000) == xy.(original, 2000)
+    refute xy.(tuned, 2600) == xy.(original, 2600)
   end
 end

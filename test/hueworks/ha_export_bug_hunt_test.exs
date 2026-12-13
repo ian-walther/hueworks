@@ -132,7 +132,7 @@ defmodule Hueworks.HomeAssistant.ExportBugHuntTest do
     assert last_published(discovery_topic) != ""
     drain_published()
 
-    assert {:ok, %Light{enabled: false}} = Lights.update_display_name(light, %{enabled: false})
+    assert {:ok, %Light{enabled: false}} = Lights.update_settings(light, %{enabled: false})
     :sys.get_state(Export)
     assert last_published(discovery_topic) == ""
 

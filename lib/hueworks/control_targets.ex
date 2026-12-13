@@ -13,7 +13,7 @@ defmodule Hueworks.ControlTargets do
         where: l.id == ^light_id and is_nil(l.canonical_light_id)
       )
     )
-    |> Repo.preload(:area)
+    |> Repo.preload([:area, :extended_warm_profile])
   end
 
   def fetch_entity(:group, group_id) when is_integer(group_id) do
@@ -22,7 +22,7 @@ defmodule Hueworks.ControlTargets do
         where: g.id == ^group_id and is_nil(g.canonical_group_id)
       )
     )
-    |> Repo.preload([:area, :lights])
+    |> Repo.preload([:area, :lights, :extended_warm_profile])
   end
 
   def fetch_entity(_kind, _id), do: nil

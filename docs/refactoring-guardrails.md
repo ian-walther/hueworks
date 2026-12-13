@@ -21,6 +21,11 @@ Use these rules alongside [the architecture rulebook](../planned_architecture.md
 - No-op payloads (`:ignore`) must stop before bridge I/O for every transport. Preserve the payload and dispatch regression tests when changing those boundaries.
 - `BridgeCredentialsCache.fetch/3` can receive a missing bridge ID from unassigned entities; that error path is reachable.
 - Keep intentional projection distinctions such as bridge-reported group state versus member-derived physical state. Group averaging and intent power policies encode product semantics, not incidental complexity.
+- `Hueworks.Kelvin.ExtendedWarm` uses one equation for all profiles. Starting values are ordinary parameters. Test reference colors to within one six-decimal xy step, and check that changing the bend never changes x.
+- `Hueworks.Kelvin.extended_warm_profile/1` raising on an unloaded or wrong-ID profile is a guard, not defensive noise. Preload the association at new load sites instead of relaxing it.
+- The executor's `DispatchTarget.prepare/1` repeats the planner's group check because membership and calibration can change while a group action is queued. Dispatch the checked snapshot and recheck on retry. `test/hueworks/control_calibration_dispatch_test.exs` guards it.
+- A `:replace_targets` plan replaces matching targets, not all queued work in its Area. This also applies to recalibration and stale recovery. A copied `trace_area_id` is diagnostic and must not widen replacement.
+- The Z2M direct-Kelvin preservation heuristic in `StateParser` is hardware-evidence-backed and knowingly ambiguous inside the extended band; change it only with new hardware evidence.
 - `Circadian.build_context` validates all three curves before per-sample evaluation. Discarded bindings do not make that validation dead code.
 - HAP lifecycle calls can exit; network bootstrap/client functions can fail. Their boundary handling must not be removed as generic defensive cleanup.
 - Event-stream wrappers and per-connection index refresh checks may remain parallel because each transport owns different connection state. They do not replace the explicit post-import synchronization described in [the runtime-refresh contract](post-import-runtime-refresh.md).

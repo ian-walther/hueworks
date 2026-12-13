@@ -140,7 +140,7 @@ defmodule Hueworks.ContextsTest do
     ha_light = insert_light(ha_bridge, %{source: :ha, source_id: "light.kitchen"})
 
     {:ok, updated} =
-      Lights.update_display_name(ha_light, %{
+      Lights.update_settings(ha_light, %{
         display_name: "  ",
         actual_min_kelvin: "2200",
         actual_max_kelvin: 5000
@@ -162,7 +162,7 @@ defmodule Hueworks.ContextsTest do
     z2m_light = insert_light(z2m_bridge, %{source: :z2m, source_id: "kitchen.strip"})
 
     {:ok, updated} =
-      Lights.update_display_name(z2m_light, %{
+      Lights.update_settings(z2m_light, %{
         actual_min_kelvin: "2100",
         actual_max_kelvin: 6100
       })
@@ -176,7 +176,7 @@ defmodule Hueworks.ContextsTest do
     light = insert_light(bridge, %{source: :hue, source_id: "1"})
 
     assert {:error, changeset} =
-             Lights.update_display_name(light, %{actual_min_kelvin: 2200})
+             Lights.update_settings(light, %{actual_min_kelvin: 2200})
 
     assert changeset.errors[:actual_min_kelvin] != nil
   end
@@ -203,7 +203,7 @@ defmodule Hueworks.ContextsTest do
     dependent = insert_light(bridge, %{source_id: "dependent", canonical_light_id: middle.id})
 
     assert {:error, :has_linked_dependents} =
-             Lights.update_display_name(middle, %{canonical_light_id: root.id})
+             Lights.update_settings(middle, %{canonical_light_id: root.id})
 
     assert Repo.get!(Light, middle.id).canonical_light_id == nil
     assert Repo.get!(Light, dependent.id).canonical_light_id == middle.id
@@ -218,7 +218,7 @@ defmodule Hueworks.ContextsTest do
       insert_light(bridge, %{source_id: "linked-target", canonical_light_id: root.id})
 
     assert {:error, :invalid_canonical_light} =
-             Lights.update_display_name(child, %{canonical_light_id: linked_target.id})
+             Lights.update_settings(child, %{canonical_light_id: linked_target.id})
 
     assert Repo.get!(Light, child.id).canonical_light_id == nil
   end
@@ -257,7 +257,7 @@ defmodule Hueworks.ContextsTest do
     light = insert_light(bridge, %{source_id: "l1", area_id: nil})
     Repo.insert!(%GroupLight{group_id: group.id, light_id: light.id})
 
-    {:ok, updated} = Groups.update_display_name(group, %{display_name: "  ", area_id: area.id})
+    {:ok, updated} = Groups.update_settings(group, %{display_name: "  ", area_id: area.id})
 
     assert updated.display_name == "Group"
     assert Repo.get!(Light, light.id).area_id == area.id
@@ -289,7 +289,7 @@ defmodule Hueworks.ContextsTest do
 
     try do
       assert_raise Exqlite.Error, fn ->
-        Groups.update_display_name(group, %{area_id: new_area.id})
+        Groups.update_settings(group, %{area_id: new_area.id})
       end
 
       assert Repo.get!(Group, group.id).area_id == old_area.id
