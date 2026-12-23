@@ -551,6 +551,8 @@ defmodule Hueworks.Api do
       action_count: event.action_count,
       queue_delay_ms: event.queue_delay_ms,
       dispatch_ms: event.dispatch_ms,
+      connection_ms: event.connection_ms,
+      request_ms: event.request_ms,
       total_elapsed_ms: event.total_elapsed_ms,
       result: enum(event.result),
       bridge_count: event.bridge_count,

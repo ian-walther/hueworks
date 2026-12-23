@@ -101,6 +101,8 @@ defmodule Hueworks.Control.TraceBuffer do
       bridge_count: Map.get(attrs, :bridge_count),
       queue_delay_ms: Map.get(attrs, :queue_delay_ms),
       dispatch_ms: Map.get(attrs, :dispatch_ms),
+      connection_ms: Map.get(attrs, :connection_ms),
+      request_ms: Map.get(attrs, :request_ms),
       total_elapsed_ms: Map.get(attrs, :total_elapsed_ms),
       result: result_category(Map.get(attrs, :result)),
       recovery_action_count: Map.get(attrs, :recovery_action_count),
@@ -118,6 +120,7 @@ defmodule Hueworks.Control.TraceBuffer do
   defp safe_state(_state), do: nil
 
   defp result_category(:ok), do: :ok
+  defp result_category({:ok, %Hueworks.Control.DispatchReceipt{}}), do: :ok
   defp result_category({:error, _reason}), do: :error
   defp result_category(:error), do: :error
   defp result_category(nil), do: nil

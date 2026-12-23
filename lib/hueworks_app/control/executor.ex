@@ -15,10 +15,15 @@ defmodule Hueworks.Control.Executor do
   use GenServer
   require Logger
 
-  alias Hueworks.Control.DispatchReceipt
-  alias Hueworks.Control.Executor.Convergence
-  alias Hueworks.Control.Executor.Trace
-  alias Hueworks.Control.{DesiredState, DispatchTarget, Operation, TransitionPolicy}
+  alias Hueworks.Control.{
+    DesiredState,
+    DispatchReceipt,
+    DispatchTarget,
+    Operation,
+    TransitionPolicy
+  }
+
+  alias Hueworks.Control.Executor.{Convergence, Pacing, Trace}
   alias Hueworks.Control.Group, as: ControlGroup
   alias Hueworks.Control.Light, as: ControlLight
   alias Hueworks.Repo
@@ -30,7 +35,9 @@ defmodule Hueworks.Control.Executor do
   # /lights with a 100 ms gap, and at most 1 per second to /groups; group commands are
   # paced separately below. Both maps can be overridden with the :bridge_command_rates and
   # :bridge_group_command_rates application settings. See docs/hue-command-pacing.md.
-  @default_rates %{hue: 10, ha: 5, caseta: 5, z2m: 5}
+  # A warm Caseta bridge reported successive dimmer changes about 125 ms apart.
+  # Sending faster increased acknowledgement time without improving that cadence.
+  @default_rates %{hue: 10, ha: 5, caseta: 8, z2m: 5}
   @default_group_rates %{hue: 1}
   @default_max_retries 3
   @default_backoff_ms 250
@@ -109,7 +116,7 @@ defmodule Hueworks.Control.Executor do
        last_group_sent: %{},
        dispatched_revisions: %{},
        settlements: %{},
-       timer_ref: nil,
+       timer: nil,
        dispatch_fun: dispatch_fun,
        now_fn: now_fn,
        max_retries: max_retries,
@@ -128,7 +135,7 @@ defmodule Hueworks.Control.Executor do
   @impl true
   def handle_call({:enqueue, actions, mode}, _from, state) do
     state = enqueue_actions(state, actions, mode)
-    state = ensure_timer(state)
+    state = schedule_next(state)
     {:reply, :ok, state}
   end
 
@@ -145,22 +152,17 @@ defmodule Hueworks.Control.Executor do
   def handle_call({:tick, force}, _from, state) do
     state = await_all_in_flight(state)
     {state, had_work, has_pending} = dispatch_tick(state, force, :await)
-    {:reply, %{had_work: had_work, has_pending: has_pending}, state}
+    {:reply, %{had_work: had_work, has_pending: has_pending}, schedule_next(state)}
   end
 
   @impl true
-  def handle_info(:tick, state) do
-    {state, had_work, has_pending} = dispatch_tick(state, false, :in_flight)
-
-    state =
-      if had_work or has_pending do
-        schedule_next(state)
-      else
-        %{state | timer_ref: nil}
-      end
-
-    {:noreply, state}
+  def handle_info({:timeout, ref, :dispatch}, %{timer: {ref, _}} = state) do
+    {state, _, _} = dispatch_tick(%{state | timer: nil}, false, :in_flight)
+    {:noreply, schedule_next(state)}
   end
+
+  # A canceled timer may already be in the mailbox.
+  def handle_info({:timeout, _ref, :dispatch}, state), do: {:noreply, state}
 
   @impl true
   def handle_info({ref, {:dispatch_result, _result, _started_ms, _completed_ms} = reply}, state)
@@ -186,7 +188,7 @@ defmodule Hueworks.Control.Executor do
       Convergence.handle_verification(dispatch_id, state, fn state, actions ->
         state
         |> enqueue_actions(actions, :append)
-        |> ensure_timer()
+        |> schedule_next()
       end)
 
     {:noreply, state}
@@ -344,31 +346,32 @@ defmodule Hueworks.Control.Executor do
     |> elem(0)
   end
 
-  defp ensure_timer(%{timer_ref: nil} = state) do
-    ref = Process.send_after(self(), :tick, 0)
-    %{state | timer_ref: ref}
-  end
-
-  defp ensure_timer(state), do: state
-
   defp schedule_next(state) do
-    delay =
-      state.bridge_rates
-      |> Enum.filter(fn {bridge_id, _rate} ->
-        queue = Map.get(state.queues, bridge_id, :queue.new())
-        not :queue.is_empty(queue)
-      end)
-      |> Enum.map(fn {_bridge_id, rate} -> interval_ms(rate) end)
-      |> case do
-        [] -> nil
-        intervals -> Enum.min(intervals)
-      end
+    now = state.now_fn.(:millisecond)
 
-    if is_integer(delay) do
-      ref = Process.send_after(self(), :tick, delay)
-      %{state | timer_ref: ref}
-    else
-      %{state | timer_ref: nil}
+    deadline =
+      Enum.reduce(state.queues, nil, fn {bridge_id, queue}, earliest ->
+        case Pacing.next(state, bridge_id, queue, now) do
+          :none -> earliest
+          {at, _, _} when is_nil(earliest) -> at
+          {at, _, _} -> min(at, earliest)
+        end
+      end)
+
+    case state.timer do
+      {_ref, at} when at == deadline or at <= now ->
+        state
+
+      timer ->
+        if timer, do: Process.cancel_timer(elem(timer, 0))
+
+        next =
+          if deadline do
+            ref = :erlang.start_timer(max(0, deadline - now), self(), :dispatch)
+            {ref, deadline}
+          end
+
+        %{state | timer: next}
     end
   end
 
@@ -385,39 +388,13 @@ defmodule Hueworks.Control.Executor do
         {state, false},
         fn {bridge_id, queue}, {state_acc, worked} ->
           now = state_acc.now_fn.(:millisecond)
-          rate = Map.get(state_acc.bridge_rates, bridge_id) || default_rate()
-          interval = interval_ms(rate)
-          last = Map.get(state_acc.last_sent, bridge_id, now - interval)
 
-          cond do
-            Map.has_key?(state_acc.in_flight, bridge_id) ->
+          case Pacing.next(state_acc, bridge_id, queue, now, force) do
+            {at, action, rest} when at <= now ->
+              {dispatch_or_replan(state_acc, action, rest, now, mode), true}
+
+            _ ->
               {state_acc, worked}
-
-            :queue.is_empty(queue) or (not force and now - last < interval) ->
-              {state_acc, worked}
-
-            true ->
-              {action_result, updated_queue} =
-                if force do
-                  case :queue.out(queue) do
-                    {:empty, _} -> {:none, queue}
-                    {{:value, action}, rest} -> {{:action, action}, rest}
-                  end
-                else
-                  case next_action(queue, now, group_ready?(state_acc, bridge_id, now)) do
-                    {:none, rest} -> {:none, rest}
-                    {:action, action, rest} -> {{:action, action}, rest}
-                  end
-                end
-
-              case action_result do
-                :none ->
-                  {%{state_acc | queues: Map.put(state_acc.queues, bridge_id, updated_queue)},
-                   worked}
-
-                {:action, action} ->
-                  {dispatch_or_replan(state_acc, action, updated_queue, now, mode), true}
-              end
           end
         end
       )
@@ -584,15 +561,23 @@ defmodule Hueworks.Control.Executor do
       else
         started_ms = sent_ms || worker_started_ms
         Trace.log_dispatch_end(action, result, started_ms, completed_ms)
+        request_started_ms = request_started_at(result, started_ms, completed_ms)
 
         state
-        |> record_attempt(bridge_id, action, started_ms)
-        |> complete_attempt(action, result, started_ms, completed_ms)
+        |> record_attempt(bridge_id, action, request_started_ms)
+        |> complete_attempt(action, result, request_started_ms, completed_ms)
       end
 
-    state = if any_pending?(state), do: ensure_timer(state), else: state
+    state = schedule_next(state)
     reply_stats_waiters(state)
   end
+
+  # Connection setup and waiting on an idle keepalive precede the actual write.
+  # Charge the pacing clock from that write, not the start of the worker.
+  defp request_started_at({:ok, %DispatchReceipt{request_ms: duration}}, started, completed)
+       when is_integer(duration), do: max(started, completed - duration)
+
+  defp request_started_at(_, started, _completed), do: started
 
   defp complete_attempt(state, %{bridge_id: bridge_id} = action, result, started_ms, completed_ms) do
     case normalize_dispatch_result(result) do
@@ -705,22 +690,12 @@ defmodule Hueworks.Control.Executor do
 
   defp mark_group_sent(last_group_sent, _action, _bridge_id, _now), do: last_group_sent
 
-  # Whether the bridge may take another group command now. Bridges without a group rate
-  # (nil) pace group commands like any other.
-  defp group_ready?(state, bridge_id, now) do
-    with rate when is_integer(rate) and rate > 0 <- Map.get(state.group_rates, bridge_id),
-         last when is_integer(last) <- Map.get(state.last_group_sent, bridge_id) do
-      now - last >= interval_ms(rate)
-    else
-      _ -> true
-    end
-  end
-
-  # A bridge that refused the command as sent will refuse it again, and a disabled bridge
-  # is not commanded at all; only a busy bridge is worth retrying.
+  # Retry transient failures, not rejected commands or absent bridge configuration.
   defp permanent_failure?({:hue_rejected, _errors}), do: true
-  defp permanent_failure?(:bridge_disabled), do: true
-  defp permanent_failure?(_reason), do: false
+  defp permanent_failure?({:caseta_rejected, _code}), do: true
+
+  defp permanent_failure?(reason),
+    do: reason in [:bridge_disabled, :bridge_not_found, :missing_credentials]
 
   defp log_rejected(action, reason) do
     Logger.warning(
@@ -788,35 +763,6 @@ defmodule Hueworks.Control.Executor do
 
   defp ensure_light_ids(action), do: Map.put_new(action, :light_ids, [])
 
-  # The head of the queue goes next, except that a group command the bridge is not ready
-  # for lets a light command behind it go first; the group command keeps its place.
-  defp next_action(queue, now, group_ready?) do
-    case :queue.out(queue) do
-      {:empty, _} -> {:none, queue}
-      {{:value, action}, rest} -> pick_action(action, rest, now, group_ready?)
-    end
-  end
-
-  defp pick_action(action, rest, now, group_ready?) do
-    cond do
-      (action.not_before || now) > now ->
-        {:none, :queue.in_r(action, rest)}
-
-      action.type == :group and not group_ready? ->
-        behind_gated_group(action, rest, now, group_ready?)
-
-      true ->
-        {:action, action, rest}
-    end
-  end
-
-  defp behind_gated_group(group_action, rest, now, group_ready?) do
-    case next_action(rest, now, group_ready?) do
-      {:none, rest} -> {:none, :queue.in_r(group_action, rest)}
-      {:action, other, rest} -> {:action, other, :queue.in_r(group_action, rest)}
-    end
-  end
-
   defp requeue_action(queue, action, now, state) do
     if action.attempts + 1 > state.max_retries do
       Logger.warning(
@@ -862,8 +808,4 @@ defmodule Hueworks.Control.Executor do
   end
 
   defp default_rate, do: 5
-
-  defp interval_ms(rate) when is_integer(rate) and rate > 0 do
-    max(trunc(1000 / rate), 1)
-  end
 end

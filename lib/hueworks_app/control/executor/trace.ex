@@ -35,6 +35,12 @@ defmodule Hueworks.Control.Executor.Trace do
         dispatch_ms = dispatch_completed_ms - dispatch_started_ms
         total_elapsed_ms = total_elapsed_ms(action, dispatch_completed_ms)
 
+        receipt =
+          case result do
+            {:ok, %Hueworks.Control.DispatchReceipt{} = receipt} -> receipt
+            _ -> %{}
+          end
+
         trace = action_trace(action)
 
         TraceBuffer.record(trace, :dispatch_finished, %{
@@ -43,6 +49,8 @@ defmodule Hueworks.Control.Executor.Trace do
           bridge_id: action.bridge_id,
           desired: action.desired,
           dispatch_ms: dispatch_ms,
+          connection_ms: Map.get(receipt, :connection_ms),
+          request_ms: Map.get(receipt, :request_ms),
           total_elapsed_ms: total_elapsed_ms,
           result: result
         })

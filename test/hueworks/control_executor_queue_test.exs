@@ -392,8 +392,9 @@ defmodule Hueworks.Control.ExecutorQueueTest do
     assert Executor.stats(:executor_results).queues == %{10 => 1}
   end
 
-  test "a command for a disabled bridge is dropped without retries" do
-    dispatch_fun = fn _action -> {:error, :bridge_disabled} end
+  test "a command for a disabled, removed or unconfigured bridge is dropped without retries" do
+    reasons = %{1 => :bridge_disabled, 2 => :bridge_not_found, 3 => :missing_credentials}
+    dispatch_fun = fn action -> {:error, Map.fetch!(reasons, action.id)} end
 
     {:ok, now_agent} = start_supervised({Agent, fn -> 1_000 end}, id: :executor_disabled_now)
     now_fn = fn :millisecond -> Agent.get(now_agent, & &1) end
@@ -409,17 +410,14 @@ defmodule Hueworks.Control.ExecutorQueueTest do
 
     log =
       capture_log(fn ->
-        assert :ok ==
-                 Executor.enqueue(
-                   [%{type: :light, id: 1, bridge_id: 10, desired: %{brightness: 40}}],
-                   server: :executor_disabled,
-                   mode: :append
-                 )
-
-        Executor.tick(:executor_disabled, force: true)
+        for id <- Map.keys(reasons) do
+          action = %{type: :light, id: id, bridge_id: 10, desired: %{brightness: 40}}
+          assert :ok = Executor.enqueue([action], server: :executor_disabled, mode: :append)
+          Executor.tick(:executor_disabled, force: true)
+        end
       end)
 
-    assert log =~ "executor_dispatch_rejected"
+    for reason <- Map.values(reasons), do: assert(log =~ "reason=#{inspect(reason)}")
     assert Executor.stats(:executor_disabled).queues == %{10 => 0}
   end
 end

@@ -38,6 +38,7 @@ defmodule Hueworks.RuntimeIOTest do
     refute Hueworks.Subscription.HueEventStream in ids
     refute Hueworks.Subscription.HomeAssistantEventStream in ids
     refute Hueworks.Subscription.CasetaEventStream in ids
+    refute Hueworks.Control.CasetaClient in ids
     refute Hueworks.Subscription.Z2MEventStream in ids
     refute Hueworks.HomeAssistant.Export in ids
     refute Hueworks.HomeKit.Bridge in ids

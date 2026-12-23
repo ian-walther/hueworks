@@ -1,7 +1,7 @@
 defmodule Hueworks.Control.BridgeRefresh do
   @moduledoc false
 
-  alias Hueworks.Control.Bootstrap
+  alias Hueworks.Control.{Bootstrap, CasetaClient}
   alias Hueworks.{Repo, RuntimeIO}
   alias Hueworks.Schemas.Bridge
   alias Hueworks.Subscription
@@ -19,6 +19,7 @@ defmodule Hueworks.Control.BridgeRefresh do
 
     with :ok <- refresh_indexes(stream, bridge),
          :ok <- bootstrap.run(bridge) do
+      if bridge.type == :caseta, do: CasetaClient.warm(bridge.id)
       :ok
     else
       {:error, :indexes} = error -> error

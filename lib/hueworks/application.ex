@@ -32,6 +32,7 @@ defmodule Hueworks.Application do
         []
       else
         [
+          Hueworks.Control.CasetaClient,
           Hueworks.Control.Executor,
           maybe_circadian_poller(),
           Hueworks.Subscription.HueEventStream,

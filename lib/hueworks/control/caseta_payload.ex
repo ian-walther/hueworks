@@ -72,10 +72,7 @@ defmodule Hueworks.Control.CasetaPayload do
   defp zone_payload(zone_id, command) do
     %{
       "CommuniqueType" => "CreateRequest",
-      "Header" => %{
-        "Url" => "/zone/#{zone_id}/commandprocessor",
-        "ClientTag" => "hueworks"
-      },
+      "Header" => %{"Url" => "/zone/#{zone_id}/commandprocessor"},
       "Body" => %{"Command" => command}
     }
   end

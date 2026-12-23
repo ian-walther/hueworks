@@ -33,9 +33,9 @@ defmodule Hueworks.Control.Executor.Convergence do
         [] ->
           state
 
-        _ ->
+        [first | _] ->
           state = put_entries(state, entries)
-          schedule_verification(dispatch_id, entries, completed_ms)
+          schedule_verification(first, completed_ms)
           state
       end
     else
@@ -46,44 +46,34 @@ defmodule Hueworks.Control.Executor.Convergence do
   def handle_verification(dispatch_id, state, append_fun)
       when is_integer(dispatch_id) and is_function(append_fun, 2) do
     state = discard_stale_entries(state, dispatch_id)
-    entries = entries_for_dispatch(state, dispatch_id)
 
-    case entries do
-      [] ->
-        state
+    case entries_for_dispatch(state, dispatch_id) do
+      [] -> state
+      entries -> verify_when_settled(state, entries, append_fun)
+    end
+  end
 
-      _entries ->
-        now = state.now_fn.(:millisecond)
-        earliest_settle_at = entries |> Enum.map(& &1.settle_at) |> Enum.min()
+  defp verify_when_settled(state, [first | _] = entries, append_fun) do
+    now = state.now_fn.(:millisecond)
 
-        if now < earliest_settle_at do
-          schedule_verification(dispatch_id, entries, now)
+    # All members of a dispatch share its receipt, deadline, and action.
+    if now < first.settle_at do
+      schedule_verification(first, now)
+      state
+    else
+      state = remove_entries(state, entries)
+      light_ids = Enum.map(entries, & &1.light_id)
+      protected = protected_light_ids(state)
+
+      case recovery_actions_for(first.action, light_ids, now, %{}, :verify, protected) do
+        [] ->
+          Trace.log_convergence_ok(first.action)
           state
-        else
-          action = entries |> List.first() |> Map.fetch!(:action)
-          light_ids = Enum.map(entries, & &1.light_id)
-          state = remove_entries(state, entries)
 
-          recovery_actions =
-            recovery_actions_for(
-              action,
-              light_ids,
-              now,
-              %{},
-              1,
-              protected_light_ids(state)
-            )
-
-          case recovery_actions do
-            [] ->
-              Trace.log_convergence_ok(action)
-              state
-
-            actions ->
-              Trace.log_convergence_retry(action, actions)
-              append_fun.(state, actions)
-          end
-        end
+        actions ->
+          Trace.log_convergence_retry(first.action, actions)
+          append_fun.(state, actions)
+      end
     end
   end
 
@@ -106,7 +96,7 @@ defmodule Hueworks.Control.Executor.Convergence do
         remaining,
         state.now_fn.(:millisecond),
         sent,
-        0,
+        :dispatch,
         protected_light_ids(state)
       )
     else
@@ -119,7 +109,7 @@ defmodule Hueworks.Control.Executor.Convergence do
          requested_light_ids,
          now,
          dispatched_revisions,
-         attempts_increment,
+         phase,
          protected_light_ids
        ) do
     case action_target_context(action) do
@@ -127,19 +117,20 @@ defmodule Hueworks.Control.Executor.Convergence do
         light_ids = Recalibration.remaining_targets(action, requested_light_ids)
         # Replanning an unsent projection is not a convergence retry. Its logical
         # value may match the observation even though the wire color must change.
-        forced = if attempts_increment == 0, do: current_forced_ids(action, light_ids), else: []
+        forced = if phase == :dispatch, do: current_forced_ids(action, light_ids), else: []
         diff = current_desired_diff(light_ids, dispatched_revisions, forced)
 
         area_id
         |> Planner.plan_area(
           diff,
+          phase: phase,
           trace: Trace.action_trace(action),
           operation: Map.get(action, :operation),
           force_dispatch_light_ids: forced,
           group_candidate_light_ids: light_ids,
           protected_light_ids: protected_light_ids
         )
-        |> Enum.map(&decorate_recovery_action(&1, action, now, attempts_increment))
+        |> Enum.map(&decorate_recovery_action(&1, action, now, phase))
 
       :error ->
         []
@@ -195,7 +186,9 @@ defmodule Hueworks.Control.Executor.Convergence do
     end)
   end
 
-  defp decorate_recovery_action(recovery_action, action, now, attempts_increment) do
+  defp decorate_recovery_action(recovery_action, action, now, phase) do
+    attempts_increment = if phase == :verify, do: 1, else: 0
+
     recovery_action
     |> Map.put(:attempts, Map.get(action, :attempts, 0) + attempts_increment)
     |> Map.put(:not_before, now)
@@ -241,8 +234,11 @@ defmodule Hueworks.Control.Executor.Convergence do
     |> MapSet.new()
   end
 
-  defp schedule_verification(dispatch_id, entries, now) do
-    settle_at = entries |> Enum.map(& &1.settle_at) |> Enum.min()
-    Process.send_after(self(), {:verify_settlement, dispatch_id}, max(settle_at - now, 0))
+  defp schedule_verification(entry, now) do
+    Process.send_after(
+      self(),
+      {:verify_settlement, entry.dispatch_id},
+      max(entry.settle_at - now, 0)
+    )
   end
 end

@@ -12,7 +12,6 @@ defmodule Hueworks.Control.Light do
   }
 
   alias Hueworks.Control.{
-    CasetaBridge,
     CasetaClient,
     HomeAssistantBridge,
     HomeAssistantClient,
@@ -39,14 +38,22 @@ defmodule Hueworks.Control.Light do
   end
 
   defp dispatch(%{source: :caseta} = light, action, apply_opts) do
-    with {:ok, host, ssl_opts} <- CasetaBridge.connection_for(light),
-         {payload, effective_transition_ms} <-
+    with {payload, effective_transition_ms} <-
            CasetaPayload.action_payload(action, light, apply_opts),
-         :ok <- CasetaClient.request(host, ssl_opts, payload) do
-      {:ok, DispatchReceipt.new(effective_transition_ms)}
+         {:ok, timings} <- CasetaClient.request(light.bridge_id, payload) do
+      {:ok, DispatchReceipt.new(effective_transition_ms, timings)}
     else
-      {:error, _} = error -> error
-      :ignore -> :ok
+      # A refused command will not improve with retries. Timeouts and
+      # throttling, including LEAP 408 and 429, still go through backoff.
+      {:error, {:http_error, <<code::binary-size(3), _::binary>>, _body}}
+      when code in ~w(400 401 403 404 405 410 422) ->
+        {:error, {:caseta_rejected, code}}
+
+      {:error, _} = error ->
+        error
+
+      :ignore ->
+        :ok
     end
   end
 

@@ -21,6 +21,9 @@
 ### Lutron Caseta
 
 - Import, control, Pico discovery, Pico binding, and LEAP event updates are supported for bridges with valid LEAP certificates.
+- Commands reuse a dedicated LEAP connection separate from the Pico and zone event stream. HueWorks allows one outstanding command per bridge and defaults to 125 ms between starts (8 per second). This is a pacing choice, not a published Lutron limit. Override the Caseta rate with the `:caseta` entry in `:bridge_command_rates`.
+- Successful control traces include `connection_ms` (zero when the socket was already warm) and `request_ms` (send through acknowledgement). Neither measures when a bulb finishes fading.
+- HueWorks retries temporary failures, including timeouts and throttling. A rejected command (for example, an unsupported fade) is logged without retrying or substituting a different command.
 - Connection validation performs a read-only LEAP request.
 - HueWorks sends explicit on, off, and brightness fades to recognized LEAP dimmers. After brightness scaling, positive durations round to the nearest whole second with a one-second minimum. Half seconds round up. Zero or unset durations use the device's default fade. Physical fade behavior still needs validation on hardware. [LEAP duration format](https://github.com/gurumitts/pylutron-caseta/blob/v0.30.1/src/pylutron_caseta/smartbridge.py#L1440-L1447)
 - Guided certificate acquisition is not yet implemented; certificate upload remains a pre-release setup limitation.

@@ -26,20 +26,14 @@ defmodule Hueworks.Control.Planner do
     trace = context.trace
     diff_light_ids = Context.diff_light_ids(context, diff)
 
-    actionable_diff_light_ids =
-      Context.actionable_diff_light_ids(context, diff, &desired_differs_from_physical?/2)
+    phase = Keyword.get(opts, :phase, :dispatch)
+    actionable_diff_light_ids = Enum.filter(diff_light_ids, &actionable?(context, &1, phase))
 
     log_trace(trace, "planner_input",
       area_id: context.area_id,
       area_light_count: length(context.area_lights),
       diff_light_ids: Enum.sort(diff_light_ids),
       actionable_diff_light_ids: Enum.sort(actionable_diff_light_ids)
-    )
-
-    log_light_decisions(
-      trace,
-      context,
-      diff_light_ids
     )
 
     actions =
@@ -199,18 +193,35 @@ defmodule Hueworks.Control.Planner do
     end)
   end
 
-  defp desired_differs_from_physical?(desired, _physical) when map_size(desired) == 0, do: false
+  defp actionable?(context, id, phase) do
+    desired = Context.desired_for_light(context, id)
+    physical = Context.physical_for_light(context, id)
 
-  # Keep explicit off intents actionable even when state currently appears off.
-  defp desired_differs_from_physical?(desired, physical) do
-    if explicit_off_intent?(desired) do
-      true
-    else
-      desired_differs_from_physical_values?(desired, physical)
-    end
+    {actionable, reason} =
+      cond do
+        map_size(desired) == 0 -> {false, :empty_desired}
+        Context.force_dispatch?(context, id) -> {true, :explicit_manual_target}
+        phase == :dispatch and desired[:power] == :off -> {true, :explicit_off}
+        differs?(desired, physical) -> {true, :differs_from_physical}
+        true -> {false, :physical_already_matches}
+      end
+
+    log_trace(context.trace, "planner_light_decision",
+      light_id: id,
+      bridge_id: Context.bridge_for_light(context, id),
+      desired: desired,
+      physical: physical,
+      actionable: actionable,
+      reason: reason
+    )
+
+    actionable
   end
 
-  defp desired_differs_from_physical_values?(desired, physical)
+  # A powered-off dimmer can retain its last level and color.
+  defp differs?(%{power: :off}, %{power: :off}), do: false
+
+  defp differs?(desired, physical)
        when is_map(desired) and is_map(physical) do
     map_size(
       LightStateSemantics.diff_state(physical, desired,
@@ -221,7 +232,7 @@ defmodule Hueworks.Control.Planner do
     ) > 0
   end
 
-  defp desired_differs_from_physical_values?(_desired, _physical), do: true
+  defp differs?(_desired, _physical), do: true
 
   defp action_apply_opts(
          transition_policy,
@@ -266,51 +277,6 @@ defmodule Hueworks.Control.Planner do
 
   defp normalize_light_ids(%MapSet{} = light_ids), do: MapSet.to_list(light_ids)
   defp normalize_light_ids(light_ids) when is_list(light_ids), do: light_ids
-
-  defp explicit_off_intent?(desired) when is_map(desired) do
-    Map.get(desired, :power) == :off
-  end
-
-  defp log_light_decisions(
-         nil,
-         _context,
-         _diff_light_ids
-       ),
-       do: :ok
-
-  defp log_light_decisions(
-         trace,
-         context,
-         diff_light_ids
-       ) do
-    diff_light_ids = MapSet.new(diff_light_ids)
-
-    Enum.each(context.area_lights, fn light ->
-      if MapSet.member?(diff_light_ids, light.id) do
-        desired = Context.desired_for_light(context, light.id)
-        physical = Context.physical_for_light(context, light.id)
-        force_dispatch? = Context.force_dispatch?(context, light.id)
-        actionable = force_dispatch? or desired_differs_from_physical?(desired, physical)
-
-        reason =
-          cond do
-            map_size(desired) == 0 -> :empty_desired
-            force_dispatch? -> :explicit_manual_target
-            actionable -> :differs_from_physical
-            true -> :physical_already_matches
-          end
-
-        log_trace(trace, "planner_light_decision",
-          light_id: light.id,
-          bridge_id: light.bridge_id,
-          desired: desired,
-          physical: physical,
-          actionable: actionable,
-          reason: reason
-        )
-      end
-    end)
-  end
 
   defp log_trace(nil, _event, _kv), do: :ok
 

@@ -30,8 +30,12 @@ defmodule Hueworks.Control.CasetaLeap do
 
   def connect(%Bridge{} = bridge, ssl_module \\ :ssl) do
     with {:ok, ssl_opts} <- ssl_opts_for(bridge) do
-      ssl_module.connect(String.to_charlist(bridge.host), @bridge_port, ssl_opts, 5000)
+      connect(bridge.host, ssl_opts, ssl_module)
     end
+  end
+
+  def connect(host, ssl_opts, ssl_module) do
+    ssl_module.connect(String.to_charlist(host), @bridge_port, ssl_opts, 5000)
   end
 
   def set_socket_opts(ssl_module, socket, opts \\ [active: false, packet: :line]) do
@@ -45,6 +49,24 @@ defmodule Hueworks.Control.CasetaLeap do
     case ssl_module.send(socket, Jason.encode!(payload) <> "\r\n") do
       :ok -> :ok
       {:error, reason} -> {:error, {:ssl_send, reason}}
+    end
+  end
+
+  # Repeated writes to one zone share a URL. Never accept a late response
+  # (or an unsolicited status update) as this request's acknowledgement.
+  def exchange(ssl, socket, payload, timeout) do
+    tag = "hw-" <> Integer.to_string(System.unique_integer([:positive]))
+    payload = put_in(payload, ["Header", "ClientTag"], tag)
+    url = get_in(payload, ["Header", "Url"])
+
+    type =
+      case payload["CommuniqueType"] do
+        "CreateRequest" -> "CreateResponse"
+        "ReadRequest" -> "ReadResponse"
+      end
+
+    with :ok <- send_request(ssl, socket, payload) do
+      read_until_match(ssl, socket, {url, tag, type}, timeout, :status)
     end
   end
 
@@ -78,26 +100,35 @@ defmodule Hueworks.Control.CasetaLeap do
     not is_binary(value) or value == "" or value == "CHANGE_ME"
   end
 
-  defp do_read_until_match(ssl_module, socket, url, deadline, mode) do
-    remaining = max(0, deadline - System.monotonic_time(:millisecond))
+  defp do_read_until_match(ssl_module, socket, expected, deadline, mode) do
+    remaining = deadline - System.monotonic_time(:millisecond)
 
-    if remaining == 0 do
-      {:error, :timeout}
-    else
-      case ssl_module.recv(socket, 0, remaining) do
-        {:ok, data} ->
-          data
-          |> IO.iodata_to_binary()
-          |> String.split("\r\n", trim: true)
-          |> Enum.find_value(:continue, &match_line(&1, url, mode))
-          |> case do
-            :continue -> do_read_until_match(ssl_module, socket, url, deadline, mode)
-            other -> other
-          end
-
-        {:error, reason} ->
-          {:error, reason}
+    with true <- remaining > 0,
+         {:ok, data} <- ssl_module.recv(socket, 0, remaining) do
+      data
+      |> IO.iodata_to_binary()
+      |> String.split("\r\n", trim: true)
+      |> Enum.find_value(:continue, &match_line(&1, expected, mode))
+      |> case do
+        :continue -> do_read_until_match(ssl_module, socket, expected, deadline, mode)
+        result -> result
       end
+    else
+      false -> {:error, :timeout}
+      {:error, _} = error -> error
+    end
+  end
+
+  defp match_line(line, {url, tag, type}, :status) do
+    case decode_message(line) do
+      {:ok,
+       %{"Header" => %{"Url" => ^url, "ClientTag" => ^tag}, "CommuniqueType" => response} =
+           decoded}
+      when response in [type, "ExceptionResponse"] ->
+        response_for_mode(decoded, line, :status)
+
+      _ ->
+        nil
     end
   end
 

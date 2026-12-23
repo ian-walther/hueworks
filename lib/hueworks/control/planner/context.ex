@@ -78,16 +78,6 @@ defmodule Hueworks.Control.Planner.Context do
     Map.get(physical_by_light, id, %{})
   end
 
-  def actionable_diff_light_ids(%__MODULE__{} = context, diff, differs_fun)
-      when is_function(differs_fun, 2) do
-    context
-    |> diff_light_ids(diff)
-    |> Enum.filter(fn id ->
-      force_dispatch?(context, id) or
-        differs_fun.(desired_for_light(context, id), physical_for_light(context, id))
-    end)
-  end
-
   def force_dispatch?(%__MODULE__{force_dispatch_light_ids: light_ids}, id) do
     MapSet.member?(light_ids, id)
   end

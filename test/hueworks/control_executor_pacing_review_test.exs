@@ -1,7 +1,7 @@
 defmodule Hueworks.Control.ExecutorPacingReviewTest do
   use Hueworks.DataCase, async: false
 
-  alias Hueworks.Control.Executor
+  alias Hueworks.Control.{DispatchReceipt, Executor}
 
   setup do
     original = Application.get_env(:hueworks, :control_executor_enabled)
@@ -12,6 +12,78 @@ defmodule Hueworks.Control.ExecutorPacingReviewTest do
     end)
 
     :ok
+  end
+
+  test "completion immediately releases the next command when the interval has elapsed" do
+    parent = self()
+    clock = start_supervised!({Agent, fn -> 0 end})
+
+    server =
+      start_supervised!(
+        {Executor,
+         name: nil,
+         now_fn: fn :millisecond -> Agent.get(clock, & &1) end,
+         bridge_rate_fun: fn _ -> 1 end,
+         dispatch_fun: fn a ->
+           send(parent, {:sent, a.id, self()})
+
+           if a.id == 1 do
+             receive do
+               :reply -> :ok
+             end
+           end
+
+           :ok
+         end}
+      )
+
+    first = %{group(1) | type: :light, not_before: 0}
+    :ok = Executor.enqueue([first, %{first | id: 2}], server: server)
+    assert_receive {:sent, 1, worker}, 500
+    Agent.update(clock, fn _ -> 1_300 end)
+    send(worker, :reply)
+    assert_receive {:sent, 2, _}, 400
+  end
+
+  test "a cold connection does not spend the interval between actual zone writes" do
+    {server, clock, calls} =
+      executor(
+        fn _ -> {:ok, DispatchReceipt.new(0, %{connection_ms: 230, request_ms: 65})} end,
+        fn _, clock -> Agent.update(clock, &(&1 + 295)) end
+      )
+
+    enqueue(server, [%{group(1) | type: :light}, %{group(2) | type: :light}])
+    tick_at(server, clock, 1_000)
+    # The first write went out at 1,230. Only 65 of the 100 ms have elapsed.
+    assert Executor.stats(server).last_sent[10] == 1_230
+    tick_at(server, clock, 1_329)
+    assert attempts(calls) == [{1, 0, 1_000}]
+    tick_at(server, clock, 1_330)
+    assert attempts(calls) == [{1, 0, 1_000}, {2, 0, 1_330}]
+  end
+
+  test "a new bridge need not wait for another bridge's pacing timer" do
+    parent = self()
+
+    server =
+      start_supervised!(
+        {Executor,
+         name: nil,
+         bridge_rate_fun: fn _ -> 1 end,
+         now_fn: fn :millisecond -> 0 end,
+         dispatch_fun: fn a ->
+           send(parent, {:sent, a.id})
+           :ok
+         end}
+      )
+
+    first = %{group(1) | type: :light, not_before: 0}
+    :ok = Executor.enqueue([first, %{first | id: 2}], server: server)
+    assert_receive {:sent, 1}, 500
+    assert Executor.stats(server).queues == %{10 => 1}
+    :ok = Executor.enqueue([%{first | id: 3, bridge_id: 20}], server: server)
+    assert_receive {:sent, 3}, 400
+    refute_received {:sent, 2}
   end
 
   test "a busy group retry waits for both its backoff and the group request budget" do
@@ -104,6 +176,15 @@ defmodule Hueworks.Control.ExecutorPacingReviewTest do
       assert second - first >= 1_000,
              "groups #{inspect(ids)} were sent only #{second - first} ms apart"
     end
+  end
+
+  test "a light bypassing two paced groups preserves their order" do
+    {server, clock, calls} = executor(fn _action -> :ok end)
+    enqueue(server, [group(1), group(2), group(3), %{group(4) | type: :light}])
+
+    for at <- [1_000, 1_100, 2_000, 3_000], do: tick_at(server, clock, at)
+
+    assert attempts(calls) == [{1, 0, 1_000}, {4, 0, 1_100}, {2, 0, 2_000}, {3, 0, 3_000}]
   end
 
   defp executor(result_fun, before_reply \\ fn _action, _clock -> :ok end) do

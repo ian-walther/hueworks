@@ -54,6 +54,7 @@ The executor runs planned actions and handles downstream timing.
 Rules:
 - Keep queueing, retries, convergence checks, and partial-failure behavior in the executor/control layer.
 - Dispatches run outside the executor process, in tasks under the executor's own supervisor, with at most one request in flight per bridge. Accepting a command never waits on a bridge, and one slow or unreachable bridge delays only its own commands.
+- Wake for the earliest eligible queued command, accounting for actual dispatch start times, group pacing and retry backoff. An in-flight bridge waits on its worker rather than polling. A persistent transport can reconnect but must never replay a lighting command independently of the executor.
 - Upstream callers may choose intent and enqueue policy, but should not own bridge dispatch sequencing.
 - Cross-bridge timing and no-popcorning behavior belongs here, not in scene builders or LiveViews.
 - Runtime traces should survive crossing queue/executor boundaries.
@@ -61,6 +62,7 @@ Rules:
 - Never dispatch an action whose covered desired-state revisions are stale. Replan its covered lights from current desired and physical state so group optimization cannot strand an unchanged member or overwrite a newer intent.
 - Track expected bridge settlement only as executor-local, per-light dispatch metadata. It must expire or be superseded, never become persisted desired state or a second target-state model.
 - Base convergence eligibility on the effective duration actually encoded by the dispatch boundary, not only the caller's requested transition. Recovery must preserve its original operation policy and avoid groups that include lights owned by newer settlements.
+- Deliver an explicit Off even when the last observation is already off. After dispatch, a reported Off satisfies the target regardless of remembered level or color. Missing or disagreeing feedback still requires verification and bounded recovery.
 
 ## Agent Rules
 

@@ -2,6 +2,8 @@ defmodule Hueworks.Control.CasetaDispatchTest do
   use Hueworks.DataCase, async: false
 
   alias Hueworks.Control.{
+    BridgeCredentialsCache,
+    CasetaClient,
     DesiredState,
     DispatchReceipt,
     Executor,
@@ -52,7 +54,117 @@ defmodule Hueworks.Control.CasetaDispatchTest do
         metadata: %{"type" => "WallDimmer", "model" => "PD-6WCL"}
       })
 
+    on_exit(fn -> CasetaClient.stop(bridge.id) end)
     %{area: area, light: light}
+  end
+
+  test "successive zone commands reuse the connection but not the request tag", %{light: light} do
+    for zone <- ["22", "25"] do
+      assert {:ok, _} = Light.dispatch_state(%{light | source_id: zone}, %{power: :on})
+    end
+
+    assert_received :caseta_connected
+    refute_received :caseta_connected
+    assert_received {:caseta_request, %{"Header" => %{"ClientTag" => first}}}
+    assert_received {:caseta_request, %{"Header" => %{"ClientTag" => second}}}
+    assert first != second
+  end
+
+  test "invalidating bridge credentials retires the active socket before another dispatch", %{
+    light: light
+  } do
+    assert {:ok, _} = Light.dispatch_state(light, %{power: :on})
+    assert_received :caseta_connected
+    BridgeCredentialsCache.invalidate(:caseta, light.bridge_id)
+    assert_receive :caseta_closed
+    assert {:ok, _} = Light.dispatch_state(light, %{power: :off})
+    assert_received :caseta_connected
+  end
+
+  test "three-zone Off reuses a warm connection, respects pacing, and settles without repeats", %{
+    area: area,
+    light: vanity
+  } do
+    previous = Application.get_env(:hueworks, :control_executor_enabled)
+    Application.put_env(:hueworks, :control_executor_enabled, true)
+    on_exit(fn -> restore_app_env(:hueworks, :control_executor_enabled, previous) end)
+
+    lights =
+      for zone <- ["25", "26", "29"] do
+        Repo.insert!(%LightSchema{
+          name: "Zone #{zone}",
+          source: :caseta,
+          source_id: zone,
+          bridge_id: vanity.bridge_id,
+          area_id: area.id,
+          metadata: vanity.metadata,
+          enabled: true
+        })
+      end
+
+    diff =
+      Map.new(lights, fn light ->
+        DesiredState.put(:light, light.id, %{power: :off})
+        State.put(:light, light.id, %{power: :on, brightness: 54})
+        {{:light, light.id}, %{power: :off}}
+      end)
+
+    clock = start_supervised!({Agent, fn -> 0 end})
+
+    executor =
+      start_supervised!({Executor, name: nil, now_fn: fn _ -> Agent.get(clock, & &1) end})
+
+    trace_id = "caseta-#{System.unique_integer([:positive])}"
+
+    operation =
+      Operation.new(
+        origin: :scene_activation,
+        transition_policy: TransitionPolicy.new(1_000, :none)
+      )
+
+    plan = Planner.plan_area(area.id, diff, operation: operation)
+    assert :ok = CasetaClient.warm(vanity.bridge_id)
+    assert_receive :caseta_connected
+
+    assert :ok =
+             Executor.enqueue(Enum.map(plan, &Map.put(&1, :trace_id, trace_id)), server: executor)
+
+    for at <- [0, 125, 250] do
+      Agent.update(clock, fn _ -> at end)
+      Executor.tick(executor)
+
+      assert %{"DimmedLevelParameters" => %{"Level" => 0, "FadeTime" => "00:00:01"}} =
+               received_command()
+
+      refute_received {:caseta_request, _}
+
+      if at < 250 do
+        Agent.update(clock, fn _ -> at + 124 end)
+        assert %{had_work: false} = Executor.tick(executor)
+      end
+    end
+
+    for light <- lights, do: State.put(:light, light.id, %{power: :off})
+    entries = :sys.get_state(executor).settlements
+    assert map_size(entries) == 3
+    Agent.update(clock, fn _ -> 1_250 end)
+    for {_, entry} <- entries, do: send(executor, {:verify_settlement, entry.dispatch_id})
+    assert %{settlements: 0} = Executor.stats(executor)
+    assert %{had_work: false, has_pending: false} = Executor.tick(executor, force: true)
+    refute_received :caseta_connected
+    refute_received {:caseta_request, _}
+
+    events = Hueworks.Api.traces(trace_id: trace_id).events
+    finished = Enum.filter(events, &(&1.stage == "dispatch_finished"))
+    assert length(finished) == 3
+
+    for event <- finished do
+      assert event.result == "ok"
+      assert event.connection_ms == 0
+      assert is_integer(event.request_ms)
+    end
+
+    assert Enum.count(events, &(&1.stage == "converged")) == 3
   end
 
   test "sends an explicit Caseta dimmer fade and reports the encoded duration", %{light: light} do
@@ -150,13 +262,51 @@ defmodule Hueworks.Control.CasetaDispatchTest do
   end
 
   test "a rejected fade returns the bridge error without sending a fallback", %{light: light} do
-    Process.put(:caseta_response_status, "400 Bad Request")
+    Application.put_env(:hueworks, :caseta_response_status, "400 Bad Request")
+    on_exit(fn -> Application.delete_env(:hueworks, :caseta_response_status) end)
 
-    assert {:error, {:http_error, "400 Bad Request", _response}} =
+    assert {:error, {:caseta_rejected, "400"}} =
              Light.dispatch_state(light, %{power: :off}, %{transition_ms: 3_000})
 
     assert %{"CommandType" => "GoToDimmedLevel"} = received_command()
     refute_received {:caseta_request, _payload}
+  end
+
+  @tag capture_log: true
+  test "executor drops a refused fade but retries temporary LEAP failures", %{light: light} do
+    previous = Application.get_env(:hueworks, :control_executor_enabled)
+    Application.put_env(:hueworks, :control_executor_enabled, true)
+
+    on_exit(fn ->
+      restore_app_env(:hueworks, :control_executor_enabled, previous)
+      Application.delete_env(:hueworks, :caseta_response_status)
+    end)
+
+    action = %{
+      type: :light,
+      id: light.id,
+      bridge_id: light.bridge_id,
+      desired: %{power: :off},
+      apply_opts: %{transition_ms: 3_000},
+      not_before: 1_000
+    }
+
+    for {status, pending?} <- [
+          {"400 Bad Request", false},
+          {"404 Not Found", false},
+          {"408 Request Timeout", true},
+          {"429 Too Many Requests", true},
+          {"503 Service Unavailable", true}
+        ] do
+      Application.put_env(:hueworks, :caseta_response_status, status)
+
+      executor =
+        start_supervised!({Executor, name: nil, now_fn: fn _ -> 0 end}, id: status)
+
+      :ok = Executor.enqueue([action], server: executor)
+      assert %{had_work: true, has_pending: ^pending?} = Executor.tick(executor, force: true)
+      assert %{"CommandType" => "GoToDimmedLevel"} = received_command()
+    end
   end
 
   test "executor waits for a scaled presence fade rounded up to one second", %{
@@ -232,26 +382,30 @@ defmodule Hueworks.Control.CasetaDispatchTest do
       {:ok, receiver}
     end
 
-    def setopts(_socket, _opts), do: :ok
-
     def send(receiver, request) do
       payload = Jason.decode!(request)
-      Process.put(:caseta_response_url, get_in(payload, ["Header", "Url"]))
+      Process.put(:caseta_headers, payload["Header"])
       Kernel.send(receiver, {:caseta_request, payload})
       :ok
     end
 
     def recv(_socket, 0, _timeout) do
       response = %{
-        "Header" => %{
-          "Url" => Process.get(:caseta_response_url),
-          "StatusCode" => Process.get(:caseta_response_status, "201 Created")
-        }
+        "CommuniqueType" => "CreateResponse",
+        "Header" =>
+          Map.put(
+            Process.get(:caseta_headers),
+            "StatusCode",
+            Application.get_env(:hueworks, :caseta_response_status, "201 Created")
+          )
       }
 
       {:ok, Jason.encode!(response) <> "\r\n"}
     end
 
-    def close(_socket), do: :ok
+    def close(receiver) do
+      Kernel.send(receiver, :caseta_closed)
+      :ok
+    end
   end
 end

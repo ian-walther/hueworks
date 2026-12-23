@@ -6,12 +6,13 @@ defmodule Hueworks.Control.ExecutorConvergenceTest do
     DispatchReceipt,
     Executor,
     Operation,
+    Planner,
     State,
     TransitionPolicy
   }
 
   alias Hueworks.Repo
-  alias Hueworks.Schemas.{Group, GroupLight, Light, Area}
+  alias Hueworks.Schemas.{Area, Bridge, Group, GroupLight, Light}
 
   setup do
     original_enabled = Application.get_env(:hueworks, :control_executor_enabled)
@@ -22,6 +23,96 @@ defmodule Hueworks.Control.ExecutorConvergenceTest do
     end)
 
     :ok
+  end
+
+  describe "explicit Off versus post-dispatch verification" do
+    alias Hueworks.Control.Executor.Convergence
+
+    for type <- [:caseta, :hue, :z2m, :ha] do
+      test "#{type}: an already-off light receives the intent once, not once per retry" do
+        {area, _, light} = insert_convergence_light("Off", unquote(type))
+        DesiredState.put(:light, light.id, %{power: :off})
+        State.put(:light, light.id, %{power: :off, brightness: 54})
+        diff = %{{:light, light.id} => %{power: :off}}
+
+        assert [initial] = Planner.plan_area(area.id, diff)
+        assert [replanned] = Convergence.stale_recovery_actions(initial, verification_state())
+        assert replanned.desired == %{power: :off}
+        assert [] == verify_off(replanned)
+      end
+    end
+
+    test "a Caseta Off retries missing and disagreeing feedback but stops on a power-only report" do
+      {area, _, light} = insert_convergence_light("Powder Room", :caseta)
+      DesiredState.put(:light, light.id, %{power: :off})
+      [initial] = Planner.plan_area(area.id, %{{:light, light.id} => %{power: :off}})
+
+      assert [%{attempts: 1} = retry] = verify_off(initial)
+      State.put(:light, light.id, %{power: :on})
+      assert [%{attempts: 2} = retry] = verify_off(retry)
+      State.put(:light, light.id, %{power: :off})
+      assert [] == verify_off(retry)
+    end
+
+    test "an acknowledged group Off settles from its members, not the group report" do
+      {area, bridge, lamp} = insert_convergence_light("Grouped")
+
+      other =
+        Repo.insert!(%Light{
+          name: "Other",
+          source: :hue,
+          source_id: "other",
+          bridge_id: bridge.id,
+          area_id: area.id,
+          enabled: true
+        })
+
+      group =
+        Repo.insert!(%Group{
+          name: "Both",
+          source: :hue,
+          source_id: "both",
+          bridge_id: bridge.id,
+          area_id: area.id,
+          enabled: true
+        })
+
+      diff =
+        Map.new([lamp, other], fn light ->
+          Repo.insert!(%GroupLight{group_id: group.id, light_id: light.id})
+          State.put(:light, light.id, %{power: :on})
+          DesiredState.put(:light, light.id, %{power: :off})
+          {{:light, light.id}, %{power: :off}}
+        end)
+
+      assert [%{type: :group} = initial] = Planner.plan_area(area.id, diff)
+      State.put(:group, group.id, %{power: :off})
+      State.put(:light, lamp.id, %{power: :off})
+      assert [_] = verify_off(initial)
+      State.put(:light, other.id, %{power: :off})
+      assert [] == verify_off(initial)
+    end
+
+    defp verification_state do
+      %{
+        settlements: %{},
+        dispatched_revisions: %{},
+        max_retries: 3,
+        settlement_floor_ms: 750,
+        settlement_grace_ms: 0,
+        now_fn: fn :millisecond -> 1_000 end,
+        retries: []
+      }
+    end
+
+    defp verify_off(action) do
+      state =
+        Convergence.register_dispatch(action, DispatchReceipt.new(1_000), 0, verification_state())
+
+      [entry | _] = Map.values(state.settlements)
+
+      Convergence.handle_verification(entry.dispatch_id, state, fn s, a -> %{s | retries: a} end).retries
+    end
   end
 
   test "executor schedules recovery work when desired state still does not match physical state" do
@@ -550,7 +641,7 @@ defmodule Hueworks.Control.ExecutorConvergenceTest do
     operation = Operation.new(origin: :presence)
 
     assert [initial_action] =
-             Hueworks.Control.Planner.plan_area(
+             Planner.plan_area(
                area.id,
                %{{:light, light_a.id} => desired},
                operation: operation,
@@ -598,22 +689,21 @@ defmodule Hueworks.Control.ExecutorConvergenceTest do
     |> Map.fetch!({:light, light_id})
   end
 
-  defp insert_convergence_light(name) do
+  defp insert_convergence_light(name, type \\ :hue) do
     area = Repo.insert!(%Area{name: "#{name} Area"})
 
     bridge =
-      insert_bridge!(%{
-        type: :hue,
-        name: "#{name} Hue Bridge",
+      Repo.insert!(%Bridge{
+        type: type,
+        name: "#{name} Bridge",
         host: "10.0.0.#{System.unique_integer([:positive])}",
-        credentials: %{"api_key" => "key"},
         enabled: true
       })
 
     light =
       Repo.insert!(%Light{
         name: "#{name} Lamp",
-        source: :hue,
+        source: type,
         source_id: "#{name}-#{System.unique_integer([:positive])}",
         bridge_id: bridge.id,
         area_id: area.id,
