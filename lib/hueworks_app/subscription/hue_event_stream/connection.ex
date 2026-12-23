@@ -29,20 +29,12 @@ defmodule Hueworks.Subscription.HueEventStream.Connection do
 
   @impl true
   def init({bridge, opts}) do
-    lights_by_id = Indexes.lights_by_source_id(bridge.id, :hue)
-    groups_by_id = Indexes.groups_by_source_id(bridge.id, :hue)
-    {group_light_ids, group_lights} = Mapper.load_group_maps(bridge.id)
-
     state = %{
       bridge: bridge,
       http_get: Keyword.get(opts, :http_get, &HTTPoison.get/3),
       ref: nil,
       async_response: nil,
       buffer: "",
-      lights_by_id: lights_by_id,
-      groups_by_id: groups_by_id,
-      group_light_ids: group_light_ids,
-      group_lights: group_lights,
       last_refresh_at: 0,
       idle_timeout_ms: Keyword.get(opts, :idle_timeout_ms, @idle_timeout_ms),
       idle_timer: nil,
@@ -51,7 +43,7 @@ defmodule Hueworks.Subscription.HueEventStream.Connection do
     }
 
     send(self(), :connect)
-    {:ok, state}
+    {:ok, Map.merge(state, Indexes.observation_indexes(bridge.id, :hue))}
   end
 
   @impl true
@@ -257,8 +249,9 @@ defmodule Hueworks.Subscription.HueEventStream.Connection do
   defp close_response(_async_response), do: :ok
 
   defp maybe_refresh_indexes(state, resources) do
-    if Mapper.needs_refresh?(resources, state) and
-         refresh_due?(System.monotonic_time(:millisecond), state.last_refresh_at) do
+    if Indexes.stale?(state, state.bridge.id) or
+         (Mapper.needs_refresh?(resources, state) and
+            refresh_due?(System.monotonic_time(:millisecond), state.last_refresh_at)) do
       refresh_indexes(state)
     else
       state
@@ -270,15 +263,8 @@ defmodule Hueworks.Subscription.HueEventStream.Connection do
   defp refresh_due?(now, last_refresh_at), do: now - last_refresh_at > @refresh_interval_ms
 
   defp refresh_indexes(state) do
-    {group_light_ids, group_lights} = Mapper.load_group_maps(state.bridge.id)
-
-    %{
-      state
-      | lights_by_id: Indexes.lights_by_source_id(state.bridge.id, :hue),
-        groups_by_id: Indexes.groups_by_source_id(state.bridge.id, :hue),
-        group_light_ids: group_light_ids,
-        group_lights: group_lights,
-        last_refresh_at: System.monotonic_time(:millisecond)
-    }
+    state
+    |> Map.merge(Indexes.observation_indexes(state.bridge.id, :hue))
+    |> Map.put(:last_refresh_at, System.monotonic_time(:millisecond))
   end
 end

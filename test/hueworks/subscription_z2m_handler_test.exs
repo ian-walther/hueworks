@@ -95,7 +95,8 @@ defmodule Hueworks.Subscription.Z2MHandlerTest do
         state
       )
 
-    assert %{power: :on, brightness: 31, kelvin: 4000} = State.get(:group, group.id)
+    assert %{power: :off, brightness: 31, kelvin: 4000} = State.get(:group, group.id)
+    assert State.group_report(group.id) == %{power: :off}
     assert State.get(:light, light_a.id).power == :on
     assert State.get(:light, light_b.id) == nil
   end
@@ -450,7 +451,7 @@ defmodule Hueworks.Subscription.Z2MHandlerTest do
     assert State.get(:light, upper.id) == %{power: :off}
   end
 
-  test "group state follows member-mapped low kelvin values" do
+  test "group state follows member-mapped Kelvin until the group supplies its own reading" do
     area = Repo.insert!(%Area{name: "Mapped Cabinets"})
 
     bridge =
@@ -526,7 +527,8 @@ defmodule Hueworks.Subscription.Z2MHandlerTest do
     {:ok, _state} =
       Handler.handle_message(["zigbee2mqtt", "mapped_cabinet_group"], payload, state)
 
-    assert State.get(:group, group.id) == %{power: :on, kelvin: 3043}
+    assert State.get(:group, group.id) == %{power: :on, kelvin: 2304}
+    assert State.get(:light, lower.id) == %{power: :on, kelvin: 3043}
   end
 
   test "handler keeps stale xy plus midrange white temp out of extended low-end band" do

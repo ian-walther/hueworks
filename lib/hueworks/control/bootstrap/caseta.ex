@@ -7,7 +7,8 @@ defmodule Hueworks.Control.Bootstrap.Caseta do
 
   def run(%Bridge{} = bridge, opts \\ []) do
     ssl = Keyword.get(opts, :ssl_module, :ssl)
-    lights = Observations.capture(:light, Indexes.lights_by_source_id(bridge.id, :caseta))
+    indexes = Indexes.observation_indexes(bridge.id, :caseta)
+    snapshot = Observations.capture(indexes)
 
     with :ok <- Hueworks.RuntimeIO.ensure_enabled(),
          {:ok, socket} <- CasetaLeap.connect(bridge, ssl) do
@@ -18,15 +19,10 @@ defmodule Hueworks.Control.Bootstrap.Caseta do
              :ok <- CasetaLeap.send_request(ssl, socket, request),
              {:ok, decoded} <-
                CasetaLeap.read_until_match(ssl, socket, "/zone/status", 5_000, :message),
-             {:ok, zones} <- zone_statuses(decoded) do
-          Enum.each(zones, fn zone ->
-            source_id =
-              zone |> get_in(["Zone", "href"]) |> to_string() |> String.split("/") |> List.last()
-
-            if entry = Map.get(lights, source_id) do
-              Observations.put(:light, entry, StateParser.caseta_level_state(zone["Level"]))
-            end
-          end)
+             {:ok, zones} <- CasetaLeap.zone_statuses(decoded) do
+          unless Indexes.stale?(indexes, bridge.id) do
+            zones |> Enum.reduce(snapshot, &hydrate/2) |> Observations.finish()
+          end
 
           :ok
         end
@@ -36,10 +32,13 @@ defmodule Hueworks.Control.Bootstrap.Caseta do
     end
   end
 
-  defp zone_statuses(%{"Body" => %{"ZoneStatuses" => zones}}) when is_list(zones),
-    do: {:ok, zones}
+  defp hydrate(zone, snapshot) do
+    source_id =
+      zone |> get_in(["Zone", "href"]) |> to_string() |> String.split("/") |> List.last()
 
-  defp zone_statuses(%{"Body" => %{"ZoneStatus" => zones}}) when is_list(zones), do: {:ok, zones}
-  defp zone_statuses(%{"Body" => %{"ZoneStatus" => zone}}) when is_map(zone), do: {:ok, [zone]}
-  defp zone_statuses(_), do: {:error, :invalid_response}
+    case snapshot.lights[source_id] do
+      nil -> snapshot
+      entry -> Observations.light(snapshot, entry, StateParser.caseta_level_state(zone["Level"]))
+    end
+  end
 end

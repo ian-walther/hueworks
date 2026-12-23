@@ -316,7 +316,7 @@ defmodule Hueworks.HomeKitRegressionTest do
         handler_id,
         Repo.config()[:telemetry_prefix] ++ [:query],
         &__MODULE__.pause_override_read/4,
-        %{sink: self(), area_id: area.id, gate: :atomics.new(1, []), counter: handler_id}
+        %{sink: self(), area_id: area.id, gate: :atomics.new(1, [])}
       )
 
     on_exit(fn -> :telemetry.detach(handler_id) end)
@@ -326,13 +326,7 @@ defmodule Hueworks.HomeKitRegressionTest do
     try do
       :ok = ValueStore.put_value(false, kind: :light, id: other.id)
 
-      # If the writer runs the second light independently, let it save its override
-      # before the first resumes with its old snapshot. Serialization is also valid.
-      receive do
-        {:override_saved, _other_apply} -> :ok
-      after
-        1_000 -> :ok
-      end
+      refute_receive {:override_saved, _other_apply}, 100
     after
       send(apply_pid, :continue_override_review)
     end
@@ -380,11 +374,36 @@ defmodule Hueworks.HomeKitRegressionTest do
     assert Hueworks.ActiveScenes.get_for_area(area.id).scene_id == first.id
   end
 
-  test "coalescing brightness cannot move an older group On past a newer light Off", %{
-    area: area,
-    source: source,
-    light: light
-  } do
+  test "a buffered group write cannot follow a changed membership or leave an optimistic value",
+       ctx do
+    %{area: area, source: source, light: former} = ctx
+    group = insert_group!(ctx)
+    next = insert_light!(area, source, "2")
+    opts = [kind: :group, id: group.id]
+    State.put(:group, group.id, %{power: :off})
+    assert :ok = ValueStore.put_value(true, opts)
+    assert ValueStore.get_value(opts) == {:ok, true}
+    Repo.delete_all(from(gl in Schemas.GroupLight, where: gl.group_id == ^group.id))
+    Repo.insert!(%Schemas.GroupLight{group_id: group.id, light_id: next.id})
+    assert :ok = Writer.flush()
+    refute DesiredState.get(:light, former.id)
+    refute DesiredState.get(:light, next.id)
+    assert ValueStore.get_value(opts) == {:ok, false}
+  end
+
+  test "writes on opposite sides of a membership change cannot merge", ctx do
+    group = insert_group!(ctx)
+    next = insert_light!(ctx.area, ctx.source, "2")
+    assert :ok = ValueStore.put_value(false, kind: :group, id: group.id)
+    Repo.insert!(%Schemas.GroupLight{group_id: group.id, light_id: next.id})
+    assert :ok = ValueStore.put_value(35, kind: :group, id: group.id, characteristic: :brightness)
+    assert :ok = Writer.flush()
+
+    for light <- [ctx.light, next],
+        do: assert(%{power: :on, brightness: 35} = DesiredState.get(:light, light.id))
+  end
+
+  defp insert_group!(%{area: area, source: source, light: light}) do
     group =
       Repo.insert!(%Schemas.Group{
         name: "Overlapping group",
@@ -396,6 +415,12 @@ defmodule Hueworks.HomeKitRegressionTest do
       })
 
     Repo.insert!(%Schemas.GroupLight{group_id: group.id, light_id: light.id})
+    group
+  end
+
+  test "coalescing brightness cannot move an older group On past a newer light Off",
+       %{light: light} = ctx do
+    group = insert_group!(ctx)
     State.put(:light, light.id, %{power: :off, brightness: 42})
 
     # A group On that a brightness legitimately coalesced into must not be replayed after
@@ -418,33 +443,31 @@ defmodule Hueworks.HomeKitRegressionTest do
              Map.put(Hueworks.Control.ManualBaseline.power_on_state(), :brightness, 20)
   end
 
-  def pause_override_read(_event, _measurements, metadata, config) do
-    if self() != config.sink and metadata.source == "active_scenes" do
-      cond do
-        String.starts_with?(metadata.query, "SELECT") and metadata.params == [config.area_id] ->
-          count = Process.get(config.counter, 0) + 1
-          Process.put(config.counter, count)
+  def pause_override_read(_event, _measurements, %{source: "active_scenes"} = metadata, config)
+      when self() != config.sink do
+    case metadata.query do
+      "SELECT" <> _ when metadata.params == [config.area_id] ->
+        # Pause the first worker once it has read the active scene, without
+        # assuming how many reads the manual command needs.
+        if :atomics.compare_exchange(config.gate, 1, 0, 1) == :ok do
+          send(config.sink, {:paused_override_read, self()})
 
-          # The third lookup is merge_power_overrides' read, after the manual-control
-          # and recomputation lookups. Freeze its snapshot before the read/modify/write.
-          if count == 3 and :atomics.compare_exchange(config.gate, 1, 0, 1) == :ok do
-            send(config.sink, {:paused_override_read, self()})
-
-            receive do
-              :continue_override_review -> :ok
-            after
-              5_000 -> :ok
-            end
+          receive do
+            :continue_override_review -> :ok
+          after
+            5_000 -> :ok
           end
+        end
 
-        String.starts_with?(metadata.query, "UPDATE") ->
-          send(config.sink, {:override_saved, self()})
+      "UPDATE" <> _ ->
+        send(config.sink, {:override_saved, self()})
 
-        true ->
-          :ok
-      end
+      _ ->
+        :ok
     end
   end
+
+  def pause_override_read(_, _, _, _), do: :ok
 
   def pause_scene_read(_event, _measurements, metadata, %{sink: sink, scene_id: scene_id}) do
     if self() != sink and metadata.source == "scenes" and metadata.params == [scene_id] do

@@ -13,12 +13,12 @@ defmodule HueworksWeb.ControlLive do
   alias Hueworks.Scenes
   alias Hueworks.Schemas.Scene
   alias Hueworks.Util
-  alias HueworksWeb.LightsLive.Actions
+  alias HueworksWeb.LightsLive.ActionFlow
   alias HueworksWeb.LightsLive.DisplayState
   alias HueworksWeb.LightsLive.Presentation
   alias HueworksWeb.LightsLive.StateUpdates
 
-  @manual_adjustment_events ~w(set_brightness set_color_temp set_color)
+  @manual_adjustment_events ActionFlow.level_events()
 
   @impl true
   def mount(_params, _session, socket) do
@@ -57,14 +57,19 @@ defmodule HueworksWeb.ControlLive do
   end
 
   def handle_event("toggle_area_power", %{"area_id" => area_id, "action" => action}, socket) do
+    areas = Areas.list_areas_with_children()
+
+    socket =
+      socket |> assign(areas: areas) |> assign(control_entities(areas)) |> assign_manual_lock()
+
     with area_id when is_integer(area_id) <- Util.parse_id(area_id),
          action when action in [:on, :off] <- parse_power_action(action),
          %{} = area_model <- area_model(socket.assigns.area_models, area_id),
          light_ids when light_ids != [] <- area_model.control_light_ids,
-         {:ok, attrs} <- ManualControl.apply_power_action(area_id, light_ids, action) do
+         {:ok, applied} <- ManualControl.apply_power_by_light(light_ids, action) do
       {:noreply,
        socket
-       |> assign(update_area_control_state(socket.assigns, area_model, attrs))
+       |> assign(update_area_control_state(socket.assigns, applied))
        |> put_notice(
          :info,
          "#{String.upcase(to_string(action))} #{Util.display_name(area_model.area)}"
@@ -91,60 +96,16 @@ defmodule HueworksWeb.ControlLive do
     end
   end
 
-  def handle_event("toggle", %{"type" => type, "id" => id}, socket)
+  def handle_event("toggle", %{"type" => type} = params, socket)
       when type in ["light", "group"] do
-    state_map =
-      if type == "light", do: socket.assigns.light_state, else: socket.assigns.group_state
-
-    case Actions.toggle(type, id, state_map) do
-      {:ok, result} ->
-        {:noreply,
-         socket
-         |> assign(StateUpdates.apply_action_result(socket.assigns, result))
-         |> maybe_put_status_flash()}
-
-      {:error, status} ->
-        {:noreply, put_notice(socket, :error, status)}
-    end
+    run_action(socket, "toggle", params)
   end
 
-  def handle_event("open_light_control", %{"id" => id}, socket) do
-    with light_id when is_integer(light_id) <- Util.parse_id(id),
-         %{} = light <- Enum.find(socket.assigns.lights, &(&1.id == light_id)),
-         false <- manual_adjustment_locked?(socket.assigns, :light, light) do
-      {:noreply, assign(socket, selected_control_target: {:light, light.id})}
-    else
-      true ->
-        {:noreply,
-         put_notice(
-           socket,
-           :error,
-           "Brightness, temperature, and color are unavailable while a scene is active."
-         )}
+  def handle_event("open_light_control", %{"id" => id}, socket),
+    do: adjust_control(socket, :light, id, :open)
 
-      _ ->
-        {:noreply, socket}
-    end
-  end
-
-  def handle_event("open_group_control", %{"id" => id}, socket) do
-    with group_id when is_integer(group_id) <- Util.parse_id(id),
-         %{} = group <- Enum.find(socket.assigns.groups, &(&1.id == group_id)),
-         false <- manual_adjustment_locked?(socket.assigns, :group, group) do
-      {:noreply, assign(socket, selected_control_target: {:group, group.id})}
-    else
-      true ->
-        {:noreply,
-         put_notice(
-           socket,
-           :error,
-           "Brightness, temperature, and color are unavailable while a scene is active."
-         )}
-
-      _ ->
-        {:noreply, socket}
-    end
-  end
+  def handle_event("open_group_control", %{"id" => id}, socket),
+    do: adjust_control(socket, :group, id, :open)
 
   def handle_event("close_light_control", _params, socket) do
     {:noreply, assign(socket, selected_control_target: nil)}
@@ -152,39 +113,7 @@ defmodule HueworksWeb.ControlLive do
 
   def handle_event(event, %{"type" => type} = params, socket)
       when event in @manual_adjustment_events and type in ["light", "group"] do
-    case manual_adjustment_request(event, params) do
-      {:ok, {type, id, action}} ->
-        with target_id when is_integer(target_id) <- Util.parse_id(id),
-             target_type <- control_target_type(type),
-             %{} = target <- control_target(socket.assigns, target_type, target_id),
-             false <- manual_adjustment_locked?(socket.assigns, target_type, target),
-             {:ok, result} <- Actions.dispatch(type, id, action) do
-          {:noreply,
-           socket
-           |> assign(StateUpdates.apply_action_result(socket.assigns, result))
-           |> maybe_put_status_flash()}
-        else
-          true ->
-            {:noreply,
-             put_notice(
-               socket,
-               :error,
-               "Brightness, temperature, and color are unavailable while a scene is active."
-             )}
-
-          {:error, status} when is_binary(status) ->
-            {:noreply, put_notice(socket, :error, status)}
-
-          {:error, reason} ->
-            {:noreply, put_notice(socket, :error, "ERROR #{type}: #{Util.format_reason(reason)}")}
-
-          _ ->
-            {:noreply, socket}
-        end
-
-      {:error, status} ->
-        {:noreply, put_notice(socket, :error, status)}
-    end
+    adjust_control(socket, control_target_type(type), params["id"], {event, params})
   end
 
   def handle_event(
@@ -425,11 +354,12 @@ defmodule HueworksWeb.ControlLive do
             assigns.node.group_id
           ),
         control_available?:
-          not Presentation.manual_adjustment_locked?(
-            assigns.manual_lock,
-            :group,
-            assigns.node.group_id
-          ),
+          Presentation.adjustable?(assigns.node.group) and
+            not Presentation.manual_adjustment_locked?(
+              assigns.manual_lock,
+              :group,
+              assigns.node.group_id
+            ),
         expandable?: group_node_expandable?(assigns.node)
       )
 
@@ -514,7 +444,7 @@ defmodule HueworksWeb.ControlLive do
     assigns =
       assign(assigns,
         control_available?:
-          assigns.light &&
+          assigns.light && Presentation.adjustable?(assigns.light) &&
             not Presentation.manual_adjustment_locked?(
               assigns.manual_lock,
               :light,
@@ -585,7 +515,11 @@ defmodule HueworksWeb.ControlLive do
   end
 
   defp control_entities(areas) do
-    groups = Groups.list_controllable_groups() |> attach_group_light_ids()
+    groups =
+      Groups.list_controllable_groups()
+      |> Enum.filter(&Hueworks.Import.GroupCompleteness.complete?(&1.metadata))
+      |> attach_group_light_ids()
+
     lights = Lights.list_controllable_lights()
     %{area_models: area_models(areas, groups, lights), groups: groups, lights: lights}
   end
@@ -605,11 +539,7 @@ defmodule HueworksWeb.ControlLive do
   end
 
   defp area_models(areas, groups, lights) do
-    light_areas =
-      groups
-      |> Enum.flat_map(& &1.light_ids)
-      |> Kernel.++(Enum.map(lights, & &1.id))
-      |> Lights.area_ids_by_light()
+    drivable = Lights.drivable_ids_by_area()
 
     Enum.map(areas, fn area ->
       area_groups = Enum.filter(groups, &(&1.area_id == area.id))
@@ -627,10 +557,8 @@ defmodule HueworksWeb.ControlLive do
         scenes: Enum.sort_by(area.scenes, &String.downcase(display_name(&1))),
         groups: area_groups,
         lights: area_lights,
-        # "All On" and "All Off" switch the lights whose own Area this is, including a
-        # disabled member of one of its groups. Members placed in other Areas belong to
-        # those Areas' controls.
-        control_light_ids: Enum.filter(topology_light_ids, &(light_areas[&1] == area.id)),
+        # The group tree is for display. All On/Off follows each bulb's own Area.
+        control_light_ids: Map.get(drivable, area.id, []),
         topology:
           area_groups
           |> Topology.presentation_tree(topology_light_ids)
@@ -671,15 +599,19 @@ defmodule HueworksWeb.ControlLive do
     Enum.filter(light_ids, &MapSet.member?(visible_light_ids, &1))
   end
 
-  defp update_area_control_state(assigns, area_model, attrs) do
+  defp update_area_control_state(assigns, applied) do
     light_state =
-      Enum.reduce(area_model.lights, assigns.light_state, fn light, acc ->
-        Map.update(acc, light.id, attrs, &Map.merge(&1, attrs))
-      end)
+      Map.merge(assigns.light_state, applied, fn _, old, attrs -> Map.merge(old, attrs) end)
 
     group_state =
-      Enum.reduce(area_model.groups, assigns.group_state, fn group, acc ->
-        Map.update(acc, group.id, attrs, &Map.merge(&1, attrs))
+      Enum.reduce(assigns.groups, assigns.group_state, fn group, acc ->
+        ids = group.light_ids
+
+        if ids != [] and Enum.all?(ids, &Map.has_key?(applied, &1)) do
+          Map.put(acc, group.id, ManualControl.committed_state(ids))
+        else
+          acc
+        end
       end)
 
     %{light_state: light_state, group_state: group_state, status: nil}
@@ -723,25 +655,12 @@ defmodule HueworksWeb.ControlLive do
 
   defp normalize_toggle_result(result), do: result
 
-  defp manual_adjustment_request(
-         "set_brightness",
-         %{"type" => type, "id" => id, "level" => level}
-       ),
-       do: {:ok, {type, id, {:brightness, level}}}
-
-  defp manual_adjustment_request(
-         "set_color_temp",
-         %{"type" => type, "id" => id, "kelvin" => kelvin}
-       ),
-       do: {:ok, {type, id, {:color_temp, kelvin}}}
-
-  defp manual_adjustment_request(
-         "set_color",
-         %{"type" => type, "id" => id, "hue" => hue, "saturation" => saturation}
-       ),
-       do: {:ok, {type, id, {:color, hue, saturation}}}
-
-  defp manual_adjustment_request(_event, _params), do: {:error, "Invalid light control"}
+  defp run_action(socket, event, params) do
+    case ActionFlow.run(event, params, socket.assigns) do
+      {:ok, updates} -> {:noreply, socket |> assign(updates) |> maybe_put_status_flash()}
+      {:error, status} -> {:noreply, put_notice(socket, :error, status)}
+    end
+  end
 
   defp close_selected_light_if_locked(socket) do
     case selected_control_target(socket.assigns) do
@@ -757,17 +676,34 @@ defmodule HueworksWeb.ControlLive do
     end
   end
 
-  defp selected_control_target(%{selected_control_target: {type, id}} = assigns) do
-    case control_target(assigns, type, id) do
-      nil ->
-        nil
+  defp adjust_control(socket, type, id, action) do
+    with target_id when is_integer(target_id) <- Util.parse_id(id),
+         %{} = target <- control_target(socket.assigns, type, target_id),
+         true <- Presentation.adjustable?(target),
+         false <- manual_adjustment_locked?(socket.assigns, type, target) do
+      case action do
+        :open -> {:noreply, assign(socket, selected_control_target: {type, target_id})}
+        {event, params} -> run_action(socket, event, params)
+      end
+    else
+      true ->
+        {:noreply,
+         put_notice(
+           socket,
+           :error,
+           "Brightness, temperature, and color are unavailable while a scene is active."
+         )}
 
-      target ->
-        %{
-          type: type,
-          target: target,
-          state_map: state_map_for_type(assigns, type)
-        }
+      _ ->
+        {:noreply, socket}
+    end
+  end
+
+  defp selected_control_target(%{selected_control_target: {type, id}} = assigns) do
+    target = control_target(assigns, type, id)
+
+    if target && Presentation.adjustable?(target) do
+      %{type: type, target: target, state_map: state_map_for_type(assigns, type)}
     end
   end
 
@@ -775,8 +711,6 @@ defmodule HueworksWeb.ControlLive do
 
   defp control_target_type("light"), do: :light
   defp control_target_type("group"), do: :group
-  defp control_target_type(type) when type in [:light, :group], do: type
-  defp control_target_type(_type), do: nil
 
   defp control_target(assigns, :light, id) do
     Enum.find(Map.get(assigns, :lights, []), &(&1.id == id))

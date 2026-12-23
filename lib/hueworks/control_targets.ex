@@ -22,24 +22,21 @@ defmodule Hueworks.ControlTargets do
         where: g.id == ^group_id and is_nil(g.canonical_group_id)
       )
     )
-    |> Repo.preload([:area, :lights, :extended_warm_profile])
+    |> Repo.preload([:area, :extended_warm_profile])
+    |> case do
+      nil -> nil
+      group -> %{group | lights: Groups.control_lights(group.id)}
+    end
   end
 
   def fetch_entity(_kind, _id), do: nil
 
-  def control_target(:light, light_id) when is_integer(light_id) do
-    case fetch_entity(:light, light_id) do
-      %Light{} = light -> {light.area_id, [light.id]}
-      _ -> nil
-    end
-  end
+  # fetch_entity/2 already loaded the members. The group's own Area does
+  # not determine whether a command can reach any of them.
+  def has_placed_light?(%Light{area_id: id}), do: is_integer(id)
+  def has_placed_light?(%Group{lights: lights}), do: Enum.any?(lights, &has_placed_light?/1)
 
-  def control_target(:group, group_id) when is_integer(group_id) do
-    case fetch_entity(:group, group_id) do
-      %Group{} = group -> {group.area_id, Groups.member_light_ids(group.id)}
-      _ -> nil
-    end
-  end
-
-  def control_target(_kind, _id), do: nil
+  def control_target(%Light{id: id}), do: [id]
+  def control_target(%Group{lights: lights}) when is_list(lights), do: Enum.map(lights, & &1.id)
+  def control_target(%Group{id: id}), do: Groups.member_light_ids(id)
 end

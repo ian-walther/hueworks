@@ -22,7 +22,7 @@ defmodule Hueworks.AuditControlBugHuntTest do
   }
 
   alias Hueworks.HomeAssistant.Export
-  alias Hueworks.Import.{GroupCompleteness, Materialize, Normalize, Plan, ReimportApply}
+  alias Hueworks.Import.{GroupCompleteness, Materialize, Normalize, Plan}
   alias Hueworks.Lights.ManualControl
   alias Hueworks.Scenes
   alias Hueworks.Schemas.{AppSetting, Area, Bridge, Group, GroupLight, Light}
@@ -132,7 +132,7 @@ defmodule Hueworks.AuditControlBugHuntTest do
 
       # Command 2, newer: switch the whole Area off by hand. One group action.
       assert {:ok, _} =
-               ManualControl.apply_power_action(area.id, [l1.id, l2.id, l3.id], :off,
+               ManualControl.apply_power_action([l1.id, l2.id, l3.id], :off,
                  trace: %{trace_id: "new-command", source: "audit.new", area_id: area.id}
                )
 
@@ -369,7 +369,7 @@ defmodule Hueworks.AuditControlBugHuntTest do
 
       result =
         try do
-          ReimportApply.apply(bridge, normalized, plan)
+          Materialize.materialize(bridge, normalized, plan)
         rescue
           error ->
             {:raised, error.__struct__, error |> Exception.message() |> String.slice(0, 120)}
@@ -549,7 +549,7 @@ defmodule Hueworks.AuditControlBugHuntTest do
       scene_area = Repo.insert!(%Area{name: "Den"})
       scene_light = insert_color_light!(bridge, scene_area, "Den Lamp")
       activate_scene!(scene_area, [scene_light], nil)
-      switch_off_by_hand!(scene_area, [scene_light])
+      switch_off_by_hand!([scene_light])
 
       color = %{"color" => %{"hue" => 0, "saturation" => 100}}
 
@@ -650,7 +650,7 @@ defmodule Hueworks.AuditControlBugHuntTest do
     test "an ON with a level under an active scene publishes the scene's level", ctx do
       light = insert_color_light!(ctx.bridge, ctx.area, "Scene Lamp")
       activate_scene!(ctx.area, [light], nil)
-      switch_off_by_hand!(ctx.area, [light])
+      switch_off_by_hand!([light])
       drain_publishes()
 
       ha_command(light, ~s({"state":"ON","brightness":60}))
@@ -809,8 +809,8 @@ defmodule Hueworks.AuditControlBugHuntTest do
     scene
   end
 
-  defp switch_off_by_hand!(area, lights) do
-    assert {:ok, _} = ManualControl.apply_power_action(area.id, Enum.map(lights, & &1.id), :off)
+  defp switch_off_by_hand!(lights) do
+    assert {:ok, _} = ManualControl.apply_power_action(Enum.map(lights, & &1.id), :off)
 
     for light <- lights do
       State.put(:light, light.id, %{power: :off, brightness: 50})

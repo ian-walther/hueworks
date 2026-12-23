@@ -31,9 +31,8 @@ defmodule Hueworks.Control.Bootstrap.HomeAssistant do
   end
 
   defp bootstrap_bridge(bridge, opts) do
-    version = Indexes.version(bridge.id)
-    lights = Observations.capture(:light, Indexes.lights_by_source_id(bridge.id, :ha))
-    groups = Observations.capture(:group, Indexes.groups_by_source_id(bridge.id, :ha))
+    indexes = Indexes.observation_indexes(bridge.id, :ha)
+    snapshot = Observations.capture(indexes)
     get = Keyword.get(opts, :http_get, &HTTPoison.get/3)
 
     result =
@@ -43,8 +42,10 @@ defmodule Hueworks.Control.Bootstrap.HomeAssistant do
 
     case result do
       {:ok, states} ->
-        if Indexes.version(bridge.id) == version do
-          hydrate_states(states, lights, groups)
+        unless Indexes.stale?(indexes, bridge.id) do
+          states
+          |> Enum.reduce(snapshot, &hydrate/2)
+          |> Observations.finish()
         end
 
         :ok
@@ -52,13 +53,6 @@ defmodule Hueworks.Control.Bootstrap.HomeAssistant do
       {:error, _reason} = error ->
         error
     end
-  end
-
-  defp hydrate_states(states, lights, groups) do
-    Enum.each(states, fn state ->
-      hydrate(state, :light, lights)
-      hydrate(state, :group, groups)
-    end)
   end
 
   defp fetch_ha_states(host, token, get) do
@@ -80,13 +74,18 @@ defmodule Hueworks.Control.Bootstrap.HomeAssistant do
     end
   end
 
-  defp hydrate(state, type, observations) do
-    case Map.get(observations, state["entity_id"]) do
-      {entity, _version} = entry ->
-        Observations.put(type, entry, StateParser.home_assistant_state(state, entity))
+  defp hydrate(state, snapshot) do
+    key = state["entity_id"]
 
-      nil ->
-        :ok
+    case {snapshot.lights[key], snapshot.groups[key]} do
+      {{light, _} = entry, _} ->
+        Observations.light(snapshot, entry, StateParser.home_assistant_state(state, light))
+
+      {_, {group, _}} ->
+        Observations.group(snapshot, key, StateParser.home_assistant_state(state, group))
+
+      _ ->
+        snapshot
     end
   end
 end

@@ -239,7 +239,6 @@ defmodule Hueworks.Control.Executor do
       existing_queue = Map.get(acc.queues, bridge_id, :queue.new())
 
       rate = Map.get(acc.bridge_rates, bridge_id) || acc.bridge_rate_fun.(bridge_id)
-      interval = interval_ms(rate)
 
       group_rates = put_group_rate(acc, bridge_id, bridge_actions)
 
@@ -247,32 +246,16 @@ defmodule Hueworks.Control.Executor do
         case mode do
           :append -> Enum.reduce(normalized, existing_queue, &:queue.in/2)
           :replace_targets -> replace_queued_targets(existing_queue, normalized)
-          :replace -> Enum.reduce(normalized, :queue.new(), &:queue.in/2)
         end
 
       queues = Map.put(acc.queues, bridge_id, queue)
       bridge_rates = Map.put(acc.bridge_rates, bridge_id, rate)
 
-      should_reset_last_sent =
-        case mode do
-          :append -> :queue.is_empty(existing_queue)
-          :replace_targets -> :queue.is_empty(existing_queue)
-          :replace -> true
-        end
-
-      last_sent =
-        if should_reset_last_sent do
-          Map.put(acc.last_sent, bridge_id, now - interval)
-        else
-          acc.last_sent
-        end
-
       %{
         acc
         | queues: queues,
           bridge_rates: bridge_rates,
-          group_rates: group_rates,
-          last_sent: last_sent
+          group_rates: group_rates
       }
     end)
   end

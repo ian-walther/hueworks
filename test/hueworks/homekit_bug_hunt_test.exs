@@ -381,7 +381,7 @@ defmodule Hueworks.HomeKitBugHuntTest do
       {:ok, _diff, _updated} = Hueworks.Scenes.activate_scene(scene.id)
 
       assert {:ok, _attrs} =
-               Hueworks.Lights.ManualControl.apply_power_action(area.id, [off_light.id], :off)
+               Hueworks.Lights.ManualControl.apply_power_action([off_light.id], :off)
 
       State.put(:light, off_light.id, %{power: :off, brightness: 50})
       State.put(:light, lit_light.id, %{power: :on, brightness: 50})
@@ -416,7 +416,7 @@ defmodule Hueworks.HomeKitBugHuntTest do
       {:ok, _diff, _updated} = Hueworks.Scenes.activate_scene(scene.id)
 
       assert {:ok, _attrs} =
-               Hueworks.Lights.ManualControl.apply_power_action(area.id, [light.id], :off)
+               Hueworks.Lights.ManualControl.apply_power_action([light.id], :off)
 
       State.put(:light, light.id, %{power: :off, brightness: 50})
       opts = [kind: :light, id: light.id, characteristic: :brightness]

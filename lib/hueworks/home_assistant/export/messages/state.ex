@@ -10,28 +10,26 @@ defmodule Hueworks.HomeAssistant.Export.Messages.State do
   end
 
   alias Hueworks.ActiveScenes
-  alias Hueworks.Control.GroupState
   alias Hueworks.Control.State
   alias Hueworks.HomeAssistant.Export.Messages.AreaSceneOption
   alias Hueworks.Kelvin
   alias Hueworks.Schemas.{PresenceInput, Scene}
   alias Hueworks.Util
 
-  def light_state_payload(:group, entity) when is_map(entity) do
-    light_state_payload(entity, group_state_for_export(entity))
-  end
+  def observed_state(kind, entity) when kind in [:group, :light],
+    do: State.get(kind, entity.id) || %{}
 
-  def light_state_payload(:light, entity) when is_map(entity) do
-    light_state_payload(entity, State.get(:light, entity.id) || %{})
+  def light_state_payload(kind, entity) when kind in [:light, :group] do
+    light_state_payload(entity, observed_state(kind, entity))
   end
 
   def light_state_payload(entity, state) when is_map(entity) and is_map(state) do
     power = state_power_value(state)
 
     brightness =
-      state
-      |> fetch_state_value(:brightness)
-      |> normalize_export_brightness()
+      if Map.get(entity, :supports_brightness, true) do
+        state |> fetch_state_value(:brightness) |> normalize_export_brightness()
+      end
 
     kelvin =
       state
@@ -51,10 +49,6 @@ defmodule Hueworks.HomeAssistant.Export.Messages.State do
     %{"state" => power_to_mqtt_json(power)}
     |> Util.put_unless_nil("brightness", brightness)
     |> maybe_put_color_state(entity, kelvin, x, y)
-  end
-
-  def switch_state_payload(kind, id) when kind in [:light, :group] and is_integer(id) do
-    switch_state_payload(State.get(kind, id) || %{})
   end
 
   def switch_state_payload(state) when is_map(state) do
@@ -208,7 +202,8 @@ defmodule Hueworks.HomeAssistant.Export.Messages.State do
       entity.supports_color == true and entity.supports_temp == true -> ["xy", "color_temp"]
       entity.supports_color == true -> ["xy"]
       entity.supports_temp == true -> ["color_temp"]
-      true -> ["brightness"]
+      Map.get(entity, :supports_brightness, true) -> ["brightness"]
+      true -> ["onoff"]
     end
   end
 
@@ -233,27 +228,4 @@ defmodule Hueworks.HomeAssistant.Export.Messages.State do
   end
 
   defp scene_name(%Scene{} = scene), do: scene.display_name || scene.name
-
-  defp group_state_for_export(entity) do
-    case group_member_light_ids(entity) do
-      light_ids when light_ids != [] ->
-        case GroupState.derive_from_light_ids(light_ids) do
-          derived when derived != %{} -> derived
-          _ -> State.get(:group, entity.id) || %{}
-        end
-
-      _ ->
-        State.get(:group, entity.id) || %{}
-    end
-  end
-
-  defp group_member_light_ids(%{lights: %Ecto.Association.NotLoaded{}}), do: []
-
-  defp group_member_light_ids(%{lights: lights}) when is_list(lights) do
-    lights
-    |> Enum.map(&Map.get(&1, :id))
-    |> Enum.filter(&is_integer/1)
-  end
-
-  defp group_member_light_ids(_entity), do: []
 end

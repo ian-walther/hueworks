@@ -58,8 +58,8 @@ defmodule Hueworks.HomeAssistant.Export.Router do
   defp dispatch_light_command(:switch, kind, id, payload, config, publish_fun),
     do: EntityCommands.handle_switch_command(kind, id, payload, config, publish_fun)
 
-  defp dispatch_light_command(:light, kind, id, payload, config, publish_fun),
-    do: EntityCommands.handle_light_command(kind, id, payload, config, publish_fun)
+  defp dispatch_light_command(:light, kind, id, payload, _config, publish_fun),
+    do: EntityCommands.handle_light_command(kind, id, payload, publish_fun)
 
   defp dispatch_light_command(_mode, _kind, _id, _payload, _config, _publish_fun), do: :ok
 end

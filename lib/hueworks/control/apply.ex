@@ -42,20 +42,16 @@ defmodule Hueworks.Control.Apply do
   end
 
   @spec commit_and_enqueue(DesiredState.transaction(), integer(), keyword()) ::
-          {:ok, map()} | {:error, {:invalid_area_id, integer()}}
-  def commit_and_enqueue(%DesiredState.Transaction{} = txn, area_id, opts \\ []) do
+          {:ok, map()}
+  def commit_and_enqueue(%DesiredState.Transaction{} = txn, area_id, opts \\ [])
+      when is_integer(area_id) do
     opts = ensure_operation(opts)
     force_apply = Keyword.get(opts, :force_apply, false)
     {:ok, %{plan_diff: plan_diff} = result} = commit_transaction(txn, force_apply: force_apply)
     record_intent(operation_trace(opts), plan_diff)
 
-    case plan_and_enqueue(area_id, plan_diff, opts) do
-      {:ok, %{plan: plan, planner_ms: planner_ms}} ->
-        {:ok, result |> Map.put(:plan, plan) |> Map.put(:planner_ms, planner_ms)}
-
-      other ->
-        other
-    end
+    {:ok, plan} = plan_and_enqueue(area_id, plan_diff, opts)
+    {:ok, Map.merge(result, plan)}
   end
 
   def build_plan(area_id, diff, opts \\ [])
@@ -81,11 +77,11 @@ defmodule Hueworks.Control.Apply do
 
   def plan_and_enqueue(area_id, diff, opts \\ [])
 
-  def plan_and_enqueue(_area_id, diff, _opts) when map_size(diff) == 0,
+  def plan_and_enqueue(area_id, diff, _opts) when is_integer(area_id) and map_size(diff) == 0,
     do: {:ok, %{plan: [], planner_ms: 0}}
 
   @spec plan_and_enqueue(integer(), map(), keyword()) ::
-          {:ok, planner_result()} | {:error, {:invalid_area_id, integer()}}
+          {:ok, planner_result()}
   def plan_and_enqueue(area_id, diff, opts) when is_integer(area_id) and is_map(diff) do
     opts = ensure_operation(opts)
     trace = operation_trace(opts)
@@ -104,8 +100,6 @@ defmodule Hueworks.Control.Apply do
 
     {:ok, %{plan: transformed_plan, planner_ms: planner_ms}}
   end
-
-  def plan_and_enqueue(area_id, _diff, _opts), do: {:error, {:invalid_area_id, area_id}}
 
   @spec enqueue_plan(list(map()), keyword()) :: :ok
   def enqueue_plan(plan, opts \\ []) when is_list(plan) and is_list(opts) do

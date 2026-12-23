@@ -133,10 +133,10 @@ defmodule Hueworks.BootResilienceBugHuntTest do
           assert DesiredState.get(:light, fresh.id) == nil
 
           assert {:ok, known_diff} =
-                   ManualControl.apply_updates(area.id, [known.id], %{brightness: 40})
+                   ManualControl.apply_updates([known.id], %{brightness: 40})
 
           assert {:ok, fresh_diff} =
-                   ManualControl.apply_updates(area.id, [fresh.id], %{brightness: 40})
+                   ManualControl.apply_updates([fresh.id], %{brightness: 40})
 
           {type,
            %{
@@ -169,7 +169,7 @@ defmodule Hueworks.BootResilienceBugHuntTest do
       # What the Lights page sends for a group's brightness slider: one level, no power,
       # for every member.
       assert {:ok, _diff} =
-               ManualControl.apply_updates(area.id, [lit.id, dark.id], %{brightness: 40})
+               ManualControl.apply_updates([lit.id, dark.id], %{brightness: 40})
 
       # Control: the lamp that was on takes the level and keeps the rest.
       assert %{power: :on, brightness: 40, kelvin: 3000} = DesiredState.get(:light, lit.id)
@@ -209,7 +209,7 @@ defmodule Hueworks.BootResilienceBugHuntTest do
       # toggle reads it as on and switches it off.
       State.put(:light, known.id, %{power: :on, brightness: 80})
       DesiredState.put(:light, known.id, %{power: :on, brightness: 80})
-      assert {:ok, _} = ManualControl.apply_updates(area.id, [known.id], %{brightness: 40})
+      assert {:ok, _} = ManualControl.apply_updates([known.id], %{brightness: 40})
       assert :handled = Picos.handle_button_press(caseta.id, "1")
       assert DesiredState.get(:light, known.id)[:power] == :off
 
@@ -226,7 +226,7 @@ defmodule Hueworks.BootResilienceBugHuntTest do
       # call ManualControl.apply_updates/4 with the level alone).
       State.put(:light, dimmed.id, %{power: :on, brightness: 80})
       assert DesiredState.get(:light, dimmed.id) == nil
-      assert {:ok, _} = ManualControl.apply_updates(area.id, [dimmed.id], %{brightness: 40})
+      assert {:ok, _} = ManualControl.apply_updates([dimmed.id], %{brightness: 40})
       # The bridge confirms the new level; the lamp is still on.
       State.put(:light, dimmed.id, %{power: :on, brightness: 40})
 
@@ -297,7 +297,7 @@ defmodule Hueworks.BootResilienceBugHuntTest do
 
       _result =
         try do
-          ManualControl.apply_updates(area.id, [commanded.id], %{power: :on, brightness: 30})
+          ManualControl.apply_updates([commanded.id], %{power: :on, brightness: 30})
         rescue
           error -> {:raised, error}
         catch

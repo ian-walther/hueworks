@@ -67,7 +67,7 @@ defmodule Hueworks.Import.EdgeCasesTest do
     assert plan.groups["21"] == true
   end
 
-  test "materialize respects plan selection and skips memberships" do
+  test "skipping the Area still keeps the selected group's required light hidden and unassigned" do
     bridge = insert_bridge(%{type: :ha, host: "10.0.0.51"})
 
     normalized = %{
@@ -118,12 +118,11 @@ defmodule Hueworks.Import.EdgeCasesTest do
     :ok = Materialize.materialize(bridge, normalized, plan)
 
     assert Repo.aggregate(Area, :count) == 0
-    assert Repo.aggregate(Light, :count) == 0
-
+    assert [%Light{enabled: false, area_id: nil} = lamp] = Repo.all(Light)
     group = Repo.get_by!(Group, bridge_id: bridge.id, source_id: "light.office_group")
     assert group.area_id == nil
 
-    refute Repo.get_by(GroupLight, group_id: group.id)
+    assert Repo.get_by(GroupLight, group_id: group.id, light_id: lamp.id)
   end
 
   test "materialize merges areas into target area when requested" do

@@ -952,7 +952,7 @@ defmodule Hueworks.HomeAssistant.ExportTest do
     refute Map.has_key?(decoded, "color_temp")
   end
 
-  test "exported group light state payload prefers current member aggregate over stale group state" do
+  test "exported group light state uses the group's own reading rather than recalculating it" do
     area = Repo.insert!(%Area{name: "Office"})
     bridge = insert_bridge!(%{name: "Hue", type: :hue, host: "hue.local", credentials: %{}})
 
@@ -997,7 +997,7 @@ defmodule Hueworks.HomeAssistant.ExportTest do
       |> Messages.light_state_payload(Repo.preload(group, [:area, :lights]))
 
     assert payload["state"] == "ON"
-    assert payload["brightness"] == 100
+    assert payload["brightness"] == 1
     assert payload["color_temp"] == 4000
   end
 
@@ -1040,7 +1040,18 @@ defmodule Hueworks.HomeAssistant.ExportTest do
     _ = :sys.get_state(Export)
     drain_published_messages()
 
-    _ = State.put(:light, light.id, %{power: :on, brightness: 100, kelvin: 4000})
+    indexes = Hueworks.Control.Indexes.observation_indexes(bridge.id, :hue)
+
+    Hueworks.Subscription.HueEventStream.Mapper.handle_resource(
+      %{
+        "type" => "light",
+        "id_v1" => "/lights/1",
+        "on" => %{"on" => true},
+        "dimming" => %{"brightness" => 100},
+        "color_temperature" => %{"mirek" => 250, "mirek_valid" => true}
+      },
+      indexes
+    )
 
     {_client_id, _topic, payload} =
       assert_publish("hueworks/ha_export/groups/#{group.id}/light/state")
@@ -1049,6 +1060,148 @@ defmodule Hueworks.HomeAssistant.ExportTest do
     assert decoded["state"] == "ON"
     assert decoded["brightness"] == 100
     assert decoded["color_temp"] == 4000
+  end
+
+  test "a member report publishes one retained state per exposed entity and no discovery" do
+    area = Repo.insert!(%Area{name: "Study"})
+    bridge = insert_bridge!(%{type: :hue, name: "Hub", host: "invalid", credentials: %{}})
+
+    lamp =
+      Repo.insert!(%Light{
+        name: "Lamp",
+        source: :hue,
+        source_id: "1",
+        bridge_id: bridge.id,
+        area_id: area.id,
+        ha_export_mode: :light
+      })
+
+    groups =
+      for n <- 1..2 do
+        g =
+          Repo.insert!(%Group{
+            name: "Pair #{n}",
+            source: :hue,
+            source_id: to_string(n),
+            bridge_id: bridge.id,
+            area_id: area.id,
+            ha_export_mode: :light
+          })
+
+        Repo.insert!(%GroupLight{group_id: g.id, light_id: lamp.id})
+        g
+      end
+
+    connect_export(%{ha_export_lights_enabled: true})
+    stream = Hueworks.Control.Indexes.observation_indexes(bridge.id, :hue)
+
+    Hueworks.Subscription.HueEventStream.Mapper.handle_resource(
+      %{
+        "type" => "light",
+        "id_v1" => "/lights/1",
+        "on" => %{"on" => true},
+        "dimming" => %{"brightness" => 30}
+      },
+      stream
+    )
+
+    expected = [
+      Messages.light_state_topic(:light, lamp.id)
+      | Enum.map(groups, &Messages.light_state_topic(:group, &1.id))
+    ]
+
+    assert Enum.sort(published_topics()) == Enum.sort(expected)
+  end
+
+  test "saving and removing a scene updates only its topics and its Area select once" do
+    area = Repo.insert!(%Area{name: "Office"})
+    scene = Repo.insert!(%Scene{name: "Morning", area_id: area.id})
+    Repo.insert!(%Scene{name: "Evening", area_id: area.id})
+    connect_export(%{ha_export_scenes_enabled: true, ha_export_area_selects_enabled: true})
+
+    expected =
+      Enum.sort([
+        "homeassistant/scene/hueworks_scene_#{scene.id}/config",
+        "hueworks/ha_export/scenes/#{scene.id}/attributes",
+        "homeassistant/select/#{area.ha_scene_select_identifier}/config",
+        "hueworks/ha_export/areas/#{area.id}/scene/state",
+        Messages.area_select_attributes_topic(area.id)
+      ])
+
+    {:ok, renamed} = Scenes.update_scene(scene, %{display_name: "Dawn"})
+    assert Enum.sort(published_topics()) == expected
+    {:ok, _} = Scenes.delete_scene(renamed)
+    assert Enum.sort(published_topics()) == expected
+  end
+
+  test "select-only exports follow a rename and deletion without republishing scenes" do
+    area = Repo.insert!(%Area{name: "Office"})
+    scene = Repo.insert!(%Scene{name: "Morning", area_id: area.id})
+    Repo.insert!(%Scene{name: "Evening", area_id: area.id})
+    connect_export(%{ha_export_area_selects_enabled: true})
+
+    expected =
+      Enum.sort([
+        "homeassistant/select/#{area.ha_scene_select_identifier}/config",
+        "hueworks/ha_export/areas/#{area.id}/scene/state",
+        Messages.area_select_attributes_topic(area.id)
+      ])
+
+    {:ok, renamed} = Scenes.update_scene(scene, %{display_name: "Dawn"})
+    assert Enum.sort(published_topics()) == expected
+    {:ok, _} = Scenes.delete_scene(renamed)
+    assert Enum.sort(published_topics()) == expected
+  end
+
+  test "committed imports refresh discovery only for the changed bridge" do
+    [first, other] =
+      for name <- ["Downstairs", "Upstairs"] do
+        bridge = insert_bridge!(%{type: :hue, name: name, host: name, credentials: %{}})
+
+        Repo.insert!(%Group{
+          name: name,
+          source: :hue,
+          source_id: "7",
+          bridge_id: bridge.id,
+          ha_export_mode: :light,
+          supports_color: false
+        })
+      end
+
+    connect_export(%{ha_export_lights_enabled: true})
+    first |> Ecto.Changeset.change(supports_color: true) |> Repo.update!()
+    Hueworks.DomainEvents.bridge_import_applied(first.bridge_id)
+    :sys.get_state(Export)
+
+    topic = Messages.light_discovery_topic(:group, first.id)
+    other_topic = Messages.light_discovery_topic(:group, other.id)
+    assert_received {:published, _, ^topic, payload, [qos: 0, retain: true]}
+    assert "xy" in Jason.decode!(payload)["supported_color_modes"]
+    refute_received {:published, _, ^topic, _, _}
+    refute_received {:published, _, ^other_topic, _, _}
+  end
+
+  defp connect_export(settings) do
+    put_export_settings(Map.put(settings, :ha_export_mqtt_host, "mqtt.invalid"))
+    Export.reload()
+    :sys.get_state(Export)
+    Hueworks.ExportHarness.report_connected()
+    :sys.get_state(Export)
+    drain_published_messages()
+  end
+
+  defp published_topics do
+    :sys.get_state(Export)
+    {:messages, messages} = Process.info(self(), :messages)
+
+    topics =
+      for {:published, _, topic, _, opts} <- messages do
+        assert opts[:retain]
+        topic
+      end
+
+    drain_published_messages()
+    topics
   end
 
   test "moving a group area republishes moved exported subgroups and lights" do

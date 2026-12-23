@@ -30,6 +30,7 @@ defmodule HueworksWeb.Router do
     live("/control", ControlLive, :index)
     live("/lights", LightsLive, :index)
     live("/areas", AreasLive, :index)
+    live("/areas/:area_id/scene-coverage", SceneCoverageLive, :index)
     live("/areas/:area_id/scenes/new", SceneEditorLive, :new)
     live("/areas/:area_id/scenes/:id/edit", SceneEditorLive, :edit)
     live("/config", ConfigLive, :index)

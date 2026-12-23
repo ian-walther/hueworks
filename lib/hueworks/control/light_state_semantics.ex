@@ -68,7 +68,6 @@ defmodule Hueworks.Control.LightStateSemantics do
   def normalize_keys(_state), do: %{}
 
   defp key_aliases(:kelvin), do: [:kelvin, "kelvin", :temperature, "temperature"]
-  defp key_aliases(:temperature), do: [:temperature, "temperature", :kelvin, "kelvin"]
   defp key_aliases(:brightness), do: [:brightness, "brightness"]
   defp key_aliases(:power), do: [:power, "power"]
   defp key_aliases(:x), do: [:x, "x"]

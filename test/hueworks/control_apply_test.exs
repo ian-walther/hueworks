@@ -40,14 +40,18 @@ defmodule Hueworks.Control.ApplyTest do
     assert result.plan_diff == %{{:light, 2} => %{power: :off}}
   end
 
-  test "commit_and_enqueue returns invalid area errors unchanged" do
-    txn =
-      :scene_a
-      |> DesiredState.begin()
-      |> DesiredState.apply(:light, 3, %{power: :on})
+  test "unplaced lights cannot commit intent" do
+    bridge = insert_bridge!(%{type: :hue, name: "Unplaced", host: "test", credentials: %{}})
 
-    assert {:error, {:invalid_area_id, :bad_area}} =
-             Apply.commit_and_enqueue(txn, :bad_area, enqueue_mode: :append)
+    light =
+      Repo.insert!(%Light{name: "Lamp", source: :hue, source_id: "lamp", bridge_id: bridge.id})
+
+    before = DesiredState.get(:light, light.id)
+
+    assert {:error, {:invalid_area_id, nil}} =
+             Hueworks.Lights.ManualControl.apply_power_action([light.id], :on)
+
+    assert DesiredState.get(:light, light.id) == before
   end
 
   test "records structured intent, planning, and enqueue evidence for traced control work" do

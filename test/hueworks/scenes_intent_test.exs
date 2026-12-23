@@ -9,14 +9,12 @@ defmodule Hueworks.ScenesIntentTest do
     assert %BuildOptions{
              now: ^now,
              target_light_ids: target_light_ids,
-             circadian_only: true,
              power_overrides: %{1 => :off},
              preserve_power_latches: false
            } =
              BuildOptions.from_opts(
                now: now,
                target_light_ids: [1, 2, 2],
-               circadian_only: true,
                power_overrides: %{1 => :off},
                preserve_power_latches: false
              )
@@ -28,7 +26,6 @@ defmodule Hueworks.ScenesIntentTest do
     opts = %BuildOptions{
       now: DateTime.utc_now(),
       target_light_ids: MapSet.new(),
-      circadian_only: false,
       power_overrides: %{},
       preserve_power_latches: true
     }

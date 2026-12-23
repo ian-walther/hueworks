@@ -3,7 +3,7 @@ defmodule Hueworks.Control.Bootstrap.ScopedTest do
 
   alias __MODULE__.SSL
   alias Hueworks.Control.{Bootstrap, DesiredState, State}
-  alias Hueworks.Schemas.{Group, Light}
+  alias Hueworks.Schemas.{Group, GroupLight, Light}
 
   test "Hue snapshots are bridge-scoped, publish observations, and preserve desired state" do
     bridge = bridge(:hue)
@@ -21,7 +21,7 @@ defmodule Hueworks.Control.Bootstrap.ScopedTest do
 
       if String.ends_with?(url, "/lights"),
         do: response(%{"1" => %{"state" => %{"on" => true, "bri" => 254}}}),
-        else: response(%{"5" => %{"action" => %{"on" => false}}})
+        else: response(%{"5" => %{"state" => %{"any_on" => false}}})
     end
 
     assert :ok = Bootstrap.Hue.run(bridge, http_get: get)
@@ -44,12 +44,62 @@ defmodule Hueworks.Control.Bootstrap.ScopedTest do
     get = fn url, _, _ ->
       if String.ends_with?(url, "/lights"),
         do: response(%{}),
-        else: response(%{"5" => %{"action" => %{"on" => true, "bri" => 254}}})
+        else: response(%{"5" => %{"state" => %{"any_on" => true}}})
     end
 
     assert :ok = Bootstrap.Hue.run(bridge, http_get: get)
-    assert %{brightness: 100} = State.get(:group, group.id)
+    assert %{power: :on} = State.get(:group, group.id)
     assert nil == State.get(:light, member.id)
+  end
+
+  test "Hue bootstrap trusts any_on but a cached group action is not a brightness observation" do
+    bridge = bridge(:hue)
+    lamp = light(bridge, "1")
+
+    group =
+      Repo.insert!(%Group{name: "Group", source: :hue, source_id: "5", bridge_id: bridge.id})
+
+    Repo.insert!(%GroupLight{group_id: group.id, light_id: lamp.id})
+
+    get = fn url, _, _ ->
+      if String.ends_with?(url, "/lights") do
+        response(%{"1" => %{"state" => %{"on" => true, "bri" => 204}}})
+      else
+        response(%{
+          "5" => %{"state" => %{"any_on" => false}, "action" => %{"on" => true, "bri" => 51}}
+        })
+      end
+    end
+
+    assert :ok = Bootstrap.Hue.run(bridge, http_get: get)
+    assert State.get(:group, group.id) == %{power: :off, brightness: 80}
+    assert State.group_report(group.id) == %{power: :off}
+    assert State.get(:light, lamp.id) == %{power: :on, brightness: 80}
+  end
+
+  test "HA bootstrap gives direct fields priority over members from the same snapshot" do
+    bridge = bridge(:ha)
+    lamp = light(bridge, "light.desk")
+
+    group =
+      Repo.insert!(%Group{
+        name: "Group",
+        source: :ha,
+        source_id: "light.group",
+        bridge_id: bridge.id,
+        metadata: %{"members" => [lamp.source_id]}
+      })
+
+    get = fn _, _, _ ->
+      response([
+        %{"entity_id" => group.source_id, "state" => "off", "attributes" => %{}},
+        %{"entity_id" => lamp.source_id, "state" => "on", "attributes" => %{"brightness" => 204}}
+      ])
+    end
+
+    assert :ok = Bootstrap.HomeAssistant.run(bridge, http_get: get)
+    assert State.get(:group, group.id) == %{power: :off, brightness: 80}
+    assert State.group_report(group.id) == %{power: :off}
   end
 
   test "a newer individual observation wins over a delayed Hue snapshot" do
@@ -120,6 +170,39 @@ defmodule Hueworks.Control.Bootstrap.ScopedTest do
     assert %{brightness: 100} = State.get(:group, group.id)
     assert nil == State.get(:light, other.id)
     assert nil == State.get(:light, member.id)
+  end
+
+  test "unanswered members are not new group observations, and a newer group frame wins" do
+    bridge = bridge(:ha)
+    member = light(bridge, "light.desk")
+
+    group =
+      Repo.insert!(%Group{
+        name: "Group",
+        source: :ha,
+        source_id: "light.group",
+        bridge_id: bridge.id,
+        metadata: %{"members" => [member.source_id]}
+      })
+
+    State.put(:light, member.id, %{power: :on})
+    State.put(:group, group.id, %{power: :on})
+    before = State.observation_version(:group, group.id)
+    assert :ok = Bootstrap.HomeAssistant.run(bridge, http_get: fn _, _, _ -> response([]) end)
+    after_empty = State.observation_version(:group, group.id)
+
+    get = fn _, _, _ ->
+      State.put(:group, group.id, %{power: :off})
+
+      response([
+        %{"entity_id" => member.source_id, "state" => "on", "attributes" => %{}},
+        %{"entity_id" => group.source_id, "state" => "on", "attributes" => %{}}
+      ])
+    end
+
+    assert :ok = Bootstrap.HomeAssistant.run(bridge, http_get: get)
+    assert %{power: :off} = State.get(:group, group.id)
+    assert after_empty == before
   end
 
   test "HA preserves newer live observations and reports HTTP failures" do

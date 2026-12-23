@@ -186,7 +186,11 @@ defmodule Hueworks.HomeAssistant.Export.Publisher do
     publish_fun.(Messages.setting_state_topic(field), "", retain: true)
   end
 
-  def publish_optimistic_entity_state(publish_fun, kind, entity, state)
+  def publish_entity_state(publish_fun, kind, entity) do
+    publish_entity_state(publish_fun, kind, entity, Messages.observed_state(kind, entity))
+  end
+
+  def publish_entity_state(publish_fun, kind, entity, state)
       when is_function(publish_fun, 3) and kind in [:light, :group] and is_map(entity) and
              is_map(state) do
     case Messages.entity_export_mode(entity) do
@@ -220,7 +224,6 @@ defmodule Hueworks.HomeAssistant.Export.Publisher do
        when kind in [:light, :group] and is_map(entity) do
     discovery = Messages.switch_discovery_topic(kind, entity.id, config.discovery_prefix)
     attributes = Messages.entity_attributes_topic(kind, entity.id)
-    state_topic = Messages.switch_state_topic(kind, entity.id)
 
     :ok =
       publish_fun.(
@@ -236,14 +239,13 @@ defmodule Hueworks.HomeAssistant.Export.Publisher do
         retain: true
       )
 
-    publish_fun.(state_topic, Messages.switch_state_payload(kind, entity.id), retain: true)
+    publish_entity_state(publish_fun, kind, entity)
   end
 
   defp publish_light_payloads(publish_fun, kind, entity, config)
        when kind in [:light, :group] and is_map(entity) do
     discovery = Messages.light_discovery_topic(kind, entity.id, config.discovery_prefix)
     attributes = Messages.entity_attributes_topic(kind, entity.id)
-    state_topic = Messages.light_state_topic(kind, entity.id)
 
     :ok =
       publish_fun.(
@@ -259,9 +261,7 @@ defmodule Hueworks.HomeAssistant.Export.Publisher do
         retain: true
       )
 
-    publish_fun.(state_topic, Jason.encode!(Messages.light_state_payload(kind, entity)),
-      retain: true
-    )
+    publish_entity_state(publish_fun, kind, entity)
   end
 
   defp unpublish_switch_payloads(publish_fun, kind, id, config)

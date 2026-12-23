@@ -33,16 +33,8 @@ defmodule HueworksWeb.LightsLive.EditFlow do
     {:ok, show_link_selector()}
   end
 
-  def run("update_display_name", %{"display_name" => display_name}, assigns, _reload_fun) do
-    {:ok, update(assigns, %{"display_name" => display_name})}
-  end
-
   def run("update_edit_fields", params, assigns, _reload_fun) do
     {:ok, update(assigns, params)}
-  end
-
-  def run("save_display_name", %{"display_name" => display_name}, assigns, reload_fun) do
-    save(assigns, %{"display_name" => display_name}, reload_fun)
   end
 
   def run("save_edit_fields", params, assigns, reload_fun) do
@@ -54,15 +46,19 @@ defmodule HueworksWeb.LightsLive.EditFlow do
     type = assigns.edit_target_type
     id = assigns.edit_target_id
 
-    with {:ok, updated} <- Editor.save(type, id, params) do
-      updates =
-        assigns
-        |> reload_fun.()
-        |> Map.merge(close())
-        |> Map.put(:status, "Saved #{type} #{Util.display_name(updated)}")
+    case Editor.save(assigns.edit_target, params) do
+      {:ok, updated} ->
+        updates =
+          assigns
+          |> reload_fun.()
+          |> Map.merge(close())
+          |> Map.put(:status, "Saved #{type} #{Util.display_name(updated)}")
 
-      {:ok, updates}
-    else
+        {:ok, updates}
+
+      {:error, :edit_conflict} ->
+        {:error, "A setting you edited changed elsewhere. Reopen this dialog to review it."}
+
       {:error, reason} ->
         {:error, "ERROR #{type} #{id}: #{Util.format_reason(reason)}"}
     end

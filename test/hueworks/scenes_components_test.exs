@@ -917,7 +917,7 @@ defmodule Hueworks.ScenesComponentsTest do
     _ = DesiredState.put(:light, light.id, %{power: :on, brightness: 85, kelvin: 2000})
 
     {:ok, _diff, _updated} =
-      Scenes.apply_active_scene(scene, ActiveScenes.get_for_area(area.id),
+      Scenes.refresh_active_scene(scene.id,
         preserve_power_latches: true,
         now: utc_dt("2026-03-08T12:00:00Z")
       )
@@ -1005,14 +1005,14 @@ defmodule Hueworks.ScenesComponentsTest do
     {:ok, _} = ActiveScenes.set_active(scene)
 
     assert {:ok, %{power: :off}} =
-             ManualControl.apply_power_action(area.id, [light.id], :off)
+             ManualControl.apply_power_action([light.id], :off)
 
     if :ets.whereis(:hueworks_desired_state) != :undefined do
       :ets.delete_all_objects(:hueworks_desired_state)
     end
 
     {:ok, _diff, _updated} =
-      Scenes.apply_active_scene(scene, ActiveScenes.get_for_area(area.id),
+      Scenes.refresh_active_scene(scene.id,
         preserve_power_latches: true,
         now: utc_dt("2026-03-08T12:00:00Z")
       )
@@ -1095,7 +1095,7 @@ defmodule Hueworks.ScenesComponentsTest do
 
     assert DesiredState.get(:light, ceiling.id)[:power] == :off
 
-    assert {:ok, _result} = ManualControl.apply_power_action(area.id, [cove.id, ceiling.id], :on)
+    assert {:ok, _result} = ManualControl.apply_power_action([cove.id, ceiling.id], :on)
 
     assert DesiredState.get(:light, cove.id)[:power] == :on
     assert DesiredState.get(:light, ceiling.id)[:power] == :on
@@ -1135,7 +1135,7 @@ defmodule Hueworks.ScenesComponentsTest do
 
     assert DesiredState.get(:light, ceiling.id)[:power] == :off
 
-    assert {:ok, _result} = ManualControl.apply_power_action(area.id, [cove.id, ceiling.id], :on)
+    assert {:ok, _result} = ManualControl.apply_power_action([cove.id, ceiling.id], :on)
 
     assert DesiredState.get(:light, cove.id)[:power] == :on
     assert DesiredState.get(:light, ceiling.id)[:power] == :on
@@ -1167,7 +1167,7 @@ defmodule Hueworks.ScenesComponentsTest do
 
     assert DesiredState.get(:light, ceiling.id)[:power] == :off
 
-    assert {:ok, _result} = ManualControl.apply_power_action(area.id, [cove.id, ceiling.id], :on)
+    assert {:ok, _result} = ManualControl.apply_power_action([cove.id, ceiling.id], :on)
 
     assert DesiredState.get(:light, cove.id)[:power] == :on
     assert DesiredState.get(:light, ceiling.id)[:power] == :off

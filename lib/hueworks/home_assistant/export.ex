@@ -33,10 +33,6 @@ defmodule Hueworks.HomeAssistant.Export do
     maybe_cast({:refresh_area, area_id})
   end
 
-  def refresh_area_select(area_id) when is_integer(area_id) do
-    maybe_cast({:refresh_area_select, area_id})
-  end
-
   def refresh_light(%Light{id: light_id}), do: refresh_light(light_id)
 
   def refresh_light(light_id) when is_integer(light_id) do
@@ -53,10 +49,6 @@ defmodule Hueworks.HomeAssistant.Export do
 
   def refresh_presence_input(input_id) when is_integer(input_id) do
     maybe_cast({:refresh_presence_input, input_id})
-  end
-
-  def refresh_presence_inputs_for_area(area_id) when is_integer(area_id) do
-    maybe_cast({:refresh_presence_inputs_for_area, area_id})
   end
 
   def remove_light(%Light{id: light_id}), do: remove_light(light_id)
@@ -76,14 +68,6 @@ defmodule Hueworks.HomeAssistant.Export do
   def remove_presence_input(input_id) when is_integer(input_id) do
     maybe_cast({:remove_presence_input, input_id})
   end
-
-  def refresh_scene(%Scene{id: scene_id}), do: refresh_scene(scene_id)
-
-  def refresh_scene(scene_id) when is_integer(scene_id) do
-    maybe_cast({:refresh_scene, scene_id})
-  end
-
-  def remove_scene(%Scene{id: scene_id}), do: remove_scene(scene_id)
 
   def remove_scene(scene_id) when is_integer(scene_id) do
     maybe_cast({:remove_scene, scene_id})
@@ -262,6 +246,10 @@ defmodule Hueworks.HomeAssistant.Export do
     {:noreply, Lifecycle.handle_control_state(kind, id, state, &publish/3)}
   end
 
+  def handle_info({:bridge_import_applied, bridge_id}, state) do
+    {:noreply, handle_sync(state, {:refresh_bridge, bridge_id})}
+  end
+
   def handle_info({:active_scene_updated, area_id, _scene_id}, state) when is_integer(area_id) do
     {:noreply, handle_sync(state, {:refresh_area_select, area_id})}
   end
@@ -270,7 +258,7 @@ defmodule Hueworks.HomeAssistant.Export do
     state =
       state
       |> handle_sync({:refresh_scene, scene_id})
-      |> handle_sync({:refresh_area, area_id})
+      |> handle_sync({:refresh_area_select, area_id})
 
     {:noreply, state}
   end
@@ -279,7 +267,7 @@ defmodule Hueworks.HomeAssistant.Export do
     state =
       state
       |> handle_sync({:remove_scene, scene_id})
-      |> handle_sync({:refresh_area, area_id})
+      |> handle_sync({:refresh_area_select, area_id})
 
     {:noreply, state}
   end

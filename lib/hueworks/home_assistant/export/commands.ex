@@ -9,7 +9,10 @@ defmodule Hueworks.HomeAssistant.Export.Commands do
 
   def normalize_light_command(%{} = payload, entity) when is_map(entity) do
     state = Messages.normalize_power_payload(Map.get(payload, "state"))
-    brightness = command_brightness(Map.get(payload, "brightness"))
+
+    brightness =
+      if Map.get(entity, :supports_brightness, true),
+        do: command_brightness(payload["brightness"])
 
     kelvin =
       if entity.supports_temp == true do

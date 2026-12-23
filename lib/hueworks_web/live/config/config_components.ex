@@ -1,6 +1,22 @@
 defmodule HueworksWeb.ConfigComponents do
   use Phoenix.Component
 
+  attr(:areas, :list, required: true)
+
+  def scene_assignments(assigns) do
+    ~H"""
+    <div :if={@areas != []} class="hw-callout hw-callout-warning hw-callout-block">
+      <strong>Some lights still need scene assignments.</strong>
+      <p>Review them now or return to Areas later.</p>
+      <div class="hw-actions hw-actions-start">
+        <a :for={area <- @areas} href={"/areas/#{area.id}/scene-coverage"} class="hw-button">
+          Review <%= Hueworks.Util.display_name(area) %> scenes
+        </a>
+      </div>
+    </div>
+    """
+  end
+
   attr(:active, :atom, required: true)
   attr(:title, :string, required: true)
   attr(:subtitle, :string, default: nil)

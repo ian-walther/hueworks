@@ -8,7 +8,7 @@ defmodule Hueworks.Control.CalibrationDispatchTest do
 
   import Hueworks.ExtendedWarmFixtures
 
-  alias Hueworks.Control.{Apply, DesiredState, Executor, Planner, State, Z2MTopology, Z2MPayload}
+  alias Hueworks.Control.{Apply, DesiredState, Executor, Planner, State, Indexes, Z2MPayload}
   alias Hueworks.{DomainEvents, ExtendedWarmProfiles, Groups, Lights}
   alias Hueworks.Schemas.{Area, Group, GroupLight, Light}
 
@@ -285,10 +285,10 @@ defmodule Hueworks.Control.CalibrationDispatchTest do
     {:ok, _} = ExtendedWarmProfiles.update_profile(ctx.profile, %{bend: 0.01})
     drain(ctx.server)
     assert Agent.get(ctx.dispatched, & &1) == []
-    index = Z2MTopology.load_indexes(ctx.group.bridge_id)
-    assert Map.has_key?(index.lights_by_source_id, ctx.strip_a.source_id)
-    refute Map.has_key?(index.lights_by_source_id, ctx.desk.source_id)
-    refute Map.has_key?(index.lights_by_source_id, ctx.shelf.source_id)
+    index = Indexes.observation_indexes(ctx.group.bridge_id, :z2m)
+    assert Map.has_key?(index.lights, ctx.strip_a.source_id)
+    refute Map.has_key?(index.lights, ctx.desk.source_id)
+    refute Map.has_key?(index.lights, ctx.shelf.source_id)
   end
 
   defp change_membership(ctx, :added),

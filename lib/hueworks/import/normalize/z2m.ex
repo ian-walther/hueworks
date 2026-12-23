@@ -179,7 +179,7 @@ defmodule Hueworks.Import.Normalize.Z2M do
   # Every bridge-side member stays in the list. One that is not an imported light (a
   # smart plug, a switch, an unsupported device) is kept unresolved under its IEEE
   # address or friendly name, as the Hue and Home Assistant normalizers keep theirs, so
-  # reimport keeps current membership and the group is recognized as incomplete.
+  # an unresolved group cannot accidentally control a subset or its old members.
   defp resolve_group_members(group, indexes) do
     group
     |> Normalize.fetch(:members)

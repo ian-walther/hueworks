@@ -53,7 +53,74 @@ defmodule Hueworks.ImportReimportBugHuntTest do
   end
 
   describe "imported group membership review" do
-    test "a group member that is not an imported light is a membership warning, not an automatic update" do
+    test "overlapping groups require one copy of a bulb and release it only when both are declined" do
+      bridge = bridge!(:hue, "10.77.0.3")
+      one = hue_light("1", "uid-1")
+      assert {:ok, _} = initial_import(bridge, normalized([one], []))
+
+      incoming =
+        normalized(
+          [one, hue_light("2", "uid-2"), hue_light("3", "uid-3")],
+          [hue_group("7", ["1", "2"]), hue_group("8", ["2"])]
+        )
+
+      ctx = review(bridge, incoming)
+      assert {:ok, _} = apply_review(ctx)
+      refute Repo.get_by(Light, bridge_id: bridge.id, source_id: "2")
+
+      ctx = review(bridge, incoming)
+
+      plan =
+        ctx.plan
+        |> ReviewPlan.put_entity_resolution(:groups, "7", "import")
+        |> ReviewPlan.put_entity_resolution(:groups, "8", "import")
+
+      assert {:ok, _} = apply_review(ctx, plan)
+      assert member_source_ids(bridge, "7") == ["1", "2"]
+      assert member_source_ids(bridge, "8") == ["2"]
+      refute Repo.get_by!(Light, bridge_id: bridge.id, source_id: "2").enabled
+      refute Repo.get_by(Light, bridge_id: bridge.id, source_id: "3")
+    end
+
+    test "a reused source ID blocks its group until an explicit identity decision" do
+      bridge = bridge!(:hue, "10.77.0.4")
+      group = hue_group("7", ["1"])
+      assert {:ok, _} = initial_import(bridge, normalized([hue_light("1", "uid-1")], [group]))
+      old = Repo.get_by!(Light, bridge_id: bridge.id, source_id: "1")
+
+      incoming =
+        normalized([hue_light("1", "replacement"), hue_light("2", "uid-2")], [
+          group,
+          hue_group("8", ["1"])
+        ])
+
+      ctx = review(bridge, incoming)
+      assert item(ctx, :group, "7").membership_warning == %{unresolved_source_ids: ["1"]}
+
+      assert {:ok, _} =
+               apply_review(
+                 ctx,
+                 ReviewPlan.put_entity_resolution(ctx.plan, :lights, "2", "import")
+               )
+
+      assert Repo.get!(Light, old.id).external_id == "uid-1"
+      assert Repo.get_by!(Light, bridge_id: bridge.id, source_id: "2")
+      assert member_source_ids(bridge, "7") == []
+      refute Repo.get_by(Group, bridge_id: bridge.id, source_id: "8")
+
+      ctx = review(bridge, incoming)
+
+      assert {:ok, _} =
+               apply_review(
+                 ctx,
+                 ReviewPlan.put_entity_resolution(ctx.plan, :lights, "1", "same_entity")
+               )
+
+      assert member_source_ids(bridge, "7") == ["1"]
+      assert Repo.get!(Light, old.id).external_id == "replacement"
+    end
+
+    test "an unresolvable group is skipped on import and explained in review" do
       ha = bridge!(:ha, "10.77.0.1")
 
       inventory =
@@ -71,16 +138,17 @@ defmodule Hueworks.ImportReimportBugHuntTest do
       ctx = review(ha, inventory)
       outer = item(ctx, :group, "light.outer")
 
-      # Control: apply keeps the current membership, as the contract requires.
+      refute Repo.get_by(Group, bridge_id: ha.id, source_id: "light.outer")
       assert {:ok, _} = apply_review(ctx)
-      assert member_source_ids(ha, "light.outer") == ["light.b"]
+      refute Repo.get_by(Group, bridge_id: ha.id, source_id: "light.outer")
+      assert member_source_ids(ha, "light.inner") == ["light.a"]
 
       assert outer.membership_warning == %{unresolved_source_ids: ["light.inner"]}
       refute Enum.any?(outer.changes, &(&1.field == :membership))
       assert ctx.review.summary.automatic_updates == 0
     end
 
-    test "an unimported group member is a membership warning even when a group shares its source ID" do
+    test "unchecking a required bulb imports it hidden even if a group shares its source ID" do
       hue = bridge!(:hue, "10.77.0.2")
 
       # Hue light IDs and group IDs are separate small-integer namespaces: light "3" and
@@ -96,12 +164,12 @@ defmodule Hueworks.ImportReimportBugHuntTest do
       ctx = review(hue, inventory)
       group = item(ctx, :group, "3")
 
-      # Controls: light "3" was never imported, and apply leaves the membership alone.
-      assert ctx.reimport.statuses.lights["3"] == :new
+      refute Repo.get_by!(Light, bridge_id: hue.id, source_id: "3").enabled
+      assert ctx.reimport.statuses.lights["3"] == :existing
       assert {:ok, _} = apply_review(ctx)
-      assert member_source_ids(hue, "3") == ["1", "2"]
+      assert member_source_ids(hue, "3") == ["1", "2", "3"]
 
-      assert group.membership_warning == %{unresolved_source_ids: ["3"]}
+      refute group.membership_warning
       refute Enum.any?(group.changes, &(&1.field == :membership))
     end
   end
@@ -252,7 +320,7 @@ defmodule Hueworks.ImportReimportBugHuntTest do
   end
 
   describe "bridge deletion and integrations" do
-    test "deleting a bridge reloads HomeKit, as a reimport delete resolution does" do
+    test "reimport publishes a committed event; deleting a bridge still reloads HomeKit" do
       reimported = bridge!(:hue, "10.77.5.1")
       assert {:ok, _} = initial_import(reimported, normalized([hue_light("1", "uid-1")], []))
 
@@ -261,11 +329,12 @@ defmodule Hueworks.ImportReimportBugHuntTest do
 
       start_supervised!({CastReceiver, name: Hueworks.HomeKit.Bridge, sink: self()})
 
-      # Control: deleting a light through a reimport resolution reloads HomeKit.
+      Phoenix.PubSub.subscribe(Hueworks.PubSub, Hueworks.DomainEvents.topic())
+      bridge_id = reimported.id
       ctx = review(reimported, normalized([], []))
       plan = ReviewPlan.put_entity_resolution(ctx.plan, "lights", "1", "delete")
       assert {:ok, _} = apply_review(ctx, plan)
-      assert_receive {:homekit_cast, :reload}, 500
+      assert_receive {:bridge_import_applied, ^bridge_id}
 
       assert {:ok, _} = Bridges.delete_bridge(Repo.get!(Bridge, deleted.id))
       assert Repo.aggregate(from(l in Light, where: l.bridge_id == ^deleted.id), :count) == 0

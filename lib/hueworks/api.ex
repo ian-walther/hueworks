@@ -11,18 +11,18 @@ defmodule Hueworks.Api do
   alias Hueworks.ActiveScenes
   alias Hueworks.Api.Control
   alias Hueworks.AppSettings
-  alias Hueworks.Control.{DesiredState, State, TraceBuffer}
+  alias Hueworks.Control.{DesiredState, GroupState, State, TraceBuffer}
   alias Hueworks.Groups
   alias Hueworks.Kelvin
   alias Hueworks.Repo
   alias Hueworks.Areas
   alias Hueworks.Util
-  alias Hueworks.Schemas.{ActiveScene, Group, GroupLight, Light, Area, Scene}
+  alias Hueworks.Schemas.{ActiveScene, Group, Light, Area, Scene}
 
   @safe_state_keys [:power, :brightness, :kelvin, :x, :y]
 
   def status do
-    settings = AppSettings.global_map()
+    settings = AppSettings.get_global()
 
     %{
       api_version: "v1",
@@ -33,8 +33,8 @@ defmodule Hueworks.Api do
         trace_buffer_ready: process_running?(TraceBuffer)
       },
       integrations: %{
-        home_assistant_export: settings.ha_export_enabled,
-        homekit_scenes: settings.homekit_scenes_enabled
+        home_assistant_export: settings.ha_export_enabled == true,
+        homekit_scenes: settings.homekit_scenes_enabled == true
       },
       counts: %{
         areas: Repo.aggregate(Area, :count),
@@ -245,11 +245,11 @@ defmodule Hueworks.Api do
       canonical_id: group.canonical_group_id,
       capabilities: capabilities(group),
       exports: exports(group),
-      # Group observations are reported by some bridges but are not a substitute
-      # for the member-state summary shown alongside them.
       physical_state: safe_state(physical),
       physical_observed_at: timestamp(State.observed_at(:group, group.id)),
-      bridge_reported_state: safe_state(physical),
+      bridge_reported_state: safe_state(State.group_report(group.id)),
+      bridge_reported_at: timestamp(State.observed_at(:group_report, group.id)),
+      member_derived_state: safe_state(GroupState.derive_from_light_ids(member_light_ids)),
       desired_state: safe_state(desired),
       desired_revision: DesiredState.revision(:group, group.id),
       desired_updated_at: timestamp(DesiredState.updated_at(:group, group.id)),
@@ -327,9 +327,10 @@ defmodule Hueworks.Api do
   end
 
   defp entity_search_candidates(:group) do
-    groups_with_members =
-      from(membership in GroupLight,
-        select: membership.group_id,
+    groups_with_placed_members =
+      from([group: group, target: light] in Groups.control_members(),
+        where: not is_nil(light.area_id),
+        select: group.id,
         distinct: true
       )
       |> Repo.all()
@@ -346,7 +347,7 @@ defmodule Hueworks.Api do
         entity: entity,
         area: area,
         kind: "group",
-        has_members: MapSet.member?(groups_with_members, entity.id)
+        has_placed_members: MapSet.member?(groups_with_placed_members, entity.id)
       }
     end)
   end
@@ -370,7 +371,7 @@ defmodule Hueworks.Api do
       source: enum(entity.source),
       bridge_id: entity.bridge_id,
       match: match && Atom.to_string(match),
-      controllable: controllable_search_result?(entity, kind, canonical_id, candidate)
+      controllable: usable?(entity, kind) and placed_target?(candidate)
     }
   end
 
@@ -381,10 +382,8 @@ defmodule Hueworks.Api do
   # duplicate. Search still lists both, on purpose.
   defp usable?(entity, kind), do: entity.enabled == true and is_nil(canonical_id(entity, kind))
 
-  defp controllable_search_result?(entity, kind, canonical_id, candidate) do
-    entity.enabled == true and is_integer(entity.area_id) and is_nil(canonical_id) and
-      (kind == "light" or candidate.has_members == true)
-  end
+  defp placed_target?(%{kind: "light", entity: light}), do: is_integer(light.area_id)
+  defp placed_target?(%{kind: "group", has_placed_members: placed?}), do: placed?
 
   defp entity_search_match(_names, ""), do: nil
 
@@ -440,10 +439,9 @@ defmodule Hueworks.Api do
   end
 
   defp groups_for_light(light_id) do
-    from(group in Group,
-      join: membership in GroupLight,
-      on: membership.group_id == group.id,
-      where: membership.light_id == ^light_id,
+    from([group: group, target: light] in Groups.control_members(),
+      where: light.id == ^light_id,
+      select: group,
       distinct: true
     )
     |> Repo.all()
@@ -481,6 +479,7 @@ defmodule Hueworks.Api do
       end
 
     %{
+      supports_brightness: entity.supports_brightness == true,
       supports_color: entity.supports_color == true,
       supports_temp: entity.supports_temp == true,
       kelvin_range: kelvin_range,

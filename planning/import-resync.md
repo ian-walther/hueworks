@@ -72,9 +72,9 @@ Use the strongest stable key available for each bridge type:
 - Zigbee2MQTT lights: prefer IEEE address, then source ID.
 - Zigbee2MQTT groups: prefer numeric Z2M group ID when available, then source ID or friendly name.
 
-If exactly one existing HueWorks entity and one upstream entity share a stable identity key, reimport may refresh technical identity and bridge facts automatically. If no stable key matches, classify as new/missing. If multiple matches are possible, or if an identity refresh would move an entity to a `source_id` already owned by another row on the same bridge, classify as `ambiguous_identity` and do not mutate that entity.
+If exactly one existing HueWorks entity and one upstream entity share a stable identity key, reimport may refresh technical identity and bridge facts automatically. If no stable key matches, classify as new/missing. If multiple matches are possible, or if an identity refresh would move an entity to a `source_id` already owned by another row on the same bridge, classify as `ambiguous_identity` and preserve the existing identity and user settings unless explicitly resolved.
 
-A row that holds the upstream entity's `source_id` is a confident match only when its stored `external_id` is empty, equals its own `source_id` (the fallback identity, which then adopts the new stable key), or equals the upstream stable key. A different stored key means the source ID was reused, which is `ambiguous_identity`. `Import.EntityMatch` owns this rule for plan, review, and apply. The review offers `Keep separate` (the default; nothing changes), `Same light`/`Same group`, which refreshes that row in place: it keeps its user-owned fields and takes the upstream identity and bridge facts, and `Delete old light`/`Delete old group`, which deletes that row through the same checked, confirmed delete as a removed entity. The next reimport then offers the upstream entity as new. `Delete old` is offered only when no other upstream entity matches that row. A stored row whose source ID or stable key an upstream entity holds is not listed as removed; the review's Removed list is the plan's missing rows.
+A row that holds the upstream entity's `source_id` is a confident match only when its stored `external_id` is empty, equals its own `source_id` (the fallback identity, which then adopts the new stable key), or equals the upstream stable key. A different stored key means the source ID was reused, which is `ambiguous_identity`. `Import.EntityMatch` owns this rule for plan, review, and apply. The review offers `Keep separate` (the default; do not adopt the new identity), `Same light`/`Same group`, which refreshes that row in place: it keeps its user-owned fields and takes the upstream identity and bridge facts, and `Delete old light`/`Delete old group`, which deletes that row through the same checked, confirmed delete as a removed entity. The next reimport then offers the upstream entity as new. `Delete old` is offered only when no other upstream entity matches that row. A stored row whose source ID or stable key an upstream entity holds is not listed as removed; the review's Removed list is the plan's missing rows.
 
 Home Assistant group import must preserve entity registry `unique_id` in normalized group metadata when HA provides one. When a HA group has no `unique_id`, the fallback identity is `entity_id`; rename protection for that group is not available until HA provides a stable identity.
 
@@ -119,14 +119,15 @@ Defaults should make "Apply" safe even when the user changes nothing.
 | --- | --- | --- |
 | Existing matched entity with only bridge-owned fact changes | Auto-refresh bridge facts | None, details only |
 | Confident technical identity drift | Auto-refresh identity/control fields | None, details only |
-| New upstream light or group | Do not import | Import, with area destination |
+| New upstream light or group with no dependents | Do not import | Import, with area destination |
+| New light required by a selected or existing group | Import with individual controls hidden | Choose placement and optionally enable individual controls |
 | Duplicate upstream entity | Import hidden duplicate | Import as real entity, do not import |
-| Missing upstream light or group | Keep existing entity | Disable, delete |
+| Missing upstream light or group | Keep existing entity; a missing group becomes unavailable | Disable, delete |
 | Missing hidden duplicate row | Auto-delete bookkeeping row | None, details only |
 | Missing entity referenced by scenes or Pico config | Keep existing entity | Disable or delete with dependency warning |
-| Ambiguous identity match | Keep separate | Same light or Same group, when a row holds the source ID; Delete old light or Delete old group, when a row holds the source ID and no other upstream entity matches it |
+| Ambiguous identity match | Keep separate; an unconfirmed group becomes unavailable | Same light or Same group, when a row holds the source ID; Delete old light or Delete old group, when a row holds the source ID and no other upstream entity matches it |
 | Bridge group membership changes and all members resolve | Auto-refresh imported bridge group membership | None, details only |
-| Bridge group membership references missing, unimported, or ambiguous members | Keep current membership and warn | Select resolvable missing members for import; otherwise retain membership and correct the source data. Explicit identity matching is future work. |
+| Bridge group membership cannot be resolved | Skip a new group; retain an existing group but make it unavailable | Resolve the identity or correct the source data and reimport. Never target the old membership. |
 | Destructive action selected | Require dependency disclosure and confirmation | Confirm or cancel |
 
 HueWorks-managed entities that appear through a Home Assistant bridge import should be filtered before matching so HueWorks exports do not re-enter HueWorks as new upstream entities. Recognition should use the HA entity registry `unique_id` convention for exported HueWorks entities, especially `hueworks_light_*`, `hueworks_group_*`, `hueworks_scene_*`, `hueworks_area_*`, and `hueworks_presence_input_*`.
@@ -136,7 +137,7 @@ Upstream areas are used only for placing new entities during manual reimport.
 
 During a reimport review:
 - For a new real entity, show an Area destination control.
-- Preselect the destination from a saved source-space mapping first. Without a saved destination, a clear normalized-name match may preselect an existing HueWorks area.
+- Preselect saved placements for new entities, including required lights. Prefer a direct Area mapping to its Floor, and a mapped Floor to a matching name. Do not turn an inherited default into a direct mapping. Ignoring the child Area blocks both inheritance and a name match. Honor an explicit Unassigned choice.
 - If no clear match exists, default the new real entity to unassigned and offer `Create area` or `Choose area`.
 - Upstream areas with no imported entities should not create areas or require decisions.
 - Existing entities never receive area suggestions from manual reimport.
@@ -155,10 +156,12 @@ Invariant:
 - Imported group membership is not user-editable in HueWorks.
 - Users who want custom topology should create HueWorks-side structures or edit topology on the bridge.
 - Membership refreshes are scoped to the matched imported group.
+- If an applied review cannot confirm an existing group's identity, retain its settings and references but clear its usable membership. Do not accept direct readings or use the old address for manual control or optimization. A later positive match with complete membership restores availability without changing the user's visibility settings.
 - A bridge-reported empty member list is a complete, resolved membership and should clear the matched group's current membership.
-- If any referenced member is missing, unimported, or ambiguous, keep current membership and surface a `membership_warning`.
+- Required lights are reviewed with the groups that need them, including on initial import. Hiding individual controls is not the same as skipping import. Existing placements, visibility and export settings remain user-owned.
+- If a member cannot be resolved, surface a `membership_warning`. Neither a stale member list nor a partial list is a usable group. A temporary loss of connectivity is not a removal.
 
-Keeping imported group membership fresh matters for control planning and group optimization; stale memberships can cause HueWorks to choose inefficient or incorrect hardware calls.
+After the catalog commits, guide the user to any missing per-light scene assignments. Derive this review from current Area and scene data so it can also be resumed from Areas. Never infer scene intent from matching group membership.
 
 ## Future Work
 Automatic reimport can build on this feature by adding a persistent inbox. That future inbox should treat stored diffs as derived cache, not queued commands or source-of-truth state.

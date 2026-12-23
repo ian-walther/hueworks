@@ -24,15 +24,12 @@ defmodule Hueworks.Control.Recalibration do
 
   @doc "Takes `{before, after}` pairs of the same light or group, profiles loaded."
   def apply_changes(changes) when is_list(changes) do
-    {changed, unchanged} =
-      Enum.split_with(changes, fn {before, after_} ->
+    changed =
+      Enum.filter(changes, fn {before, after_} ->
         Kelvin.calibration(before) != Kelvin.calibration(after_)
       end)
 
-    membership_changes =
-      Enum.filter(unchanged, fn {before, after_} -> membership(before) != membership(after_) end)
-
-    for id <- bridge_ids(changed ++ membership_changes), do: Indexes.invalidate(id)
+    for id <- bridge_ids(changed), do: Indexes.invalidate(id)
 
     Enum.each(changed, &refresh_range/1)
     Enum.each(bridge_ids(changed), &DomainEvents.bridge_calibration_changed/1)
@@ -73,9 +70,6 @@ defmodule Hueworks.Control.Recalibration do
   defp bridge_ids(changes) do
     changes |> Enum.map(fn {_, e} -> e.bridge_id end) |> Enum.uniq()
   end
-
-  defp membership(entity),
-    do: Map.take(entity, [:enabled, :canonical_light_id, :canonical_group_id])
 
   defp refresh_range({before, after_}) do
     if after_.ha_export_mode == :light and

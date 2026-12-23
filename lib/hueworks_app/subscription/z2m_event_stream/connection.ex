@@ -77,7 +77,6 @@ defmodule Hueworks.Subscription.Z2MEventStream.Connection do
 
     alias Hueworks.Control.GroupState
     alias Hueworks.Control.Indexes
-    alias Hueworks.Control.State
     alias Hueworks.Control.StateParser
     alias Hueworks.Control.Z2MTopology
     alias Hueworks.Schemas.{Group, Light}
@@ -85,7 +84,7 @@ defmodule Hueworks.Subscription.Z2MEventStream.Connection do
     @index_refresh_ms 2_000
 
     def init([bridge_id, base_topic]) do
-      indexes = Z2MTopology.load_indexes(bridge_id)
+      indexes = Indexes.observation_indexes(bridge_id, :z2m)
 
       {:ok,
        Map.merge(indexes, %{
@@ -130,8 +129,7 @@ defmodule Hueworks.Subscription.Z2MEventStream.Connection do
     def terminate(_reason, _state), do: :ok
 
     defp handle_entity_state(entity_source_id, payload, state) do
-      state =
-        if Indexes.version(state.bridge_id) == state.index_version, do: state, else: reload(state)
+      state = if Indexes.stale?(state, state.bridge_id), do: reload(state), else: state
 
       case lookup_and_put(entity_source_id, payload, state) do
         {:hit, state} -> state
@@ -141,7 +139,7 @@ defmodule Hueworks.Subscription.Z2MEventStream.Connection do
 
     defp reload(state) do
       state
-      |> Map.merge(Z2MTopology.load_indexes(state.bridge_id))
+      |> Map.merge(Indexes.observation_indexes(state.bridge_id, :z2m))
       |> Map.put(:last_refresh_at, System.monotonic_time(:millisecond))
     end
 
@@ -161,13 +159,13 @@ defmodule Hueworks.Subscription.Z2MEventStream.Connection do
     end
 
     defp lookup_and_put(entity_source_id, payload, state) do
-      case Map.get(state.lights_by_source_id, entity_source_id) do
+      case Map.get(state.lights, entity_source_id) do
         %Light{} = light ->
-          maybe_put_light(light, payload, state)
+          GroupState.observe_light(state, light.id, StateParser.z2m_state(payload, light))
           {:hit, state}
 
         nil ->
-          case Map.get(state.groups_by_source_id, entity_source_id) do
+          case Map.get(state.groups, entity_source_id) do
             %Group{} = group ->
               maybe_put_group(group, payload, state)
               {:hit, state}
@@ -178,38 +176,11 @@ defmodule Hueworks.Subscription.Z2MEventStream.Connection do
       end
     end
 
-    defp maybe_put_light(light, payload, state) do
-      update = StateParser.z2m_state(payload, light)
-
-      if update != %{} do
-        State.put(:light, light.id, update)
-        refresh_groups_for_light(light.source_id, state)
-      end
-    end
-
     defp maybe_put_group(group, payload, state) do
       update = StateParser.z2m_state(payload, group)
 
       if update != %{} do
-        State.put(:group, group.id, update)
-        refresh_group_from_members(group.source_id, state)
-      end
-    end
-
-    defp refresh_groups_for_light(light_source_id, state) do
-      state.group_source_ids_by_light_source_id
-      |> Map.get(light_source_id, [])
-      |> Enum.each(&refresh_group_from_members(&1, state))
-    end
-
-    defp refresh_group_from_members(group_source_id, state) when is_binary(group_source_id) do
-      with %Group{id: group_id} <- Map.get(state.groups_by_source_id, group_source_id),
-           lights when is_list(lights) <- Map.get(state.group_member_lights, group_source_id),
-           derived when derived != %{} <-
-             lights |> Enum.map(& &1.id) |> GroupState.derive_from_light_ids() do
-        State.put(:group, group_id, derived)
-      else
-        _ -> :ok
+        GroupState.refresh_group(state, group.source_id, report: update)
       end
     end
   end

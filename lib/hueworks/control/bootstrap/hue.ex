@@ -18,44 +18,39 @@ defmodule Hueworks.Control.Bootstrap.Hue do
 
   def run(%Bridge{} = bridge, opts \\ []) do
     with :ok <- Hueworks.RuntimeIO.ensure_enabled(),
-         key when is_binary(key) and key != "" <- Bridge.credentials_struct(bridge).api_key do
-      lights = Observations.capture(:light, Indexes.lights_by_source_id(bridge.id, :hue))
-      groups = Observations.capture(:group, Indexes.groups_by_source_id(bridge.id, :hue))
-      get = Keyword.get(opts, :http_get, &HTTPoison.get/3)
+         key when is_binary(key) and key != "" <- Bridge.credentials_struct(bridge).api_key,
+         indexes = Indexes.observation_indexes(bridge.id, :hue),
+         snapshot = Observations.capture(indexes),
+         get = Keyword.get(opts, :http_get, &HTTPoison.get/3),
+         {:ok, light_states} <- fetch_hue_endpoint(bridge.host, key, "/lights", get),
+         {:ok, group_states} <- fetch_hue_endpoint(bridge.host, key, "/groups", get) do
+      unless Indexes.stale?(indexes, bridge.id) do
+        snapshot = Enum.reduce(light_states, snapshot, &hydrate_light/2)
 
-      with {:ok, light_states} <- fetch_hue_endpoint(bridge.host, key, "/lights", get),
-           {:ok, group_states} <- fetch_hue_endpoint(bridge.host, key, "/groups", get) do
-        hydrate(light_states, lights, :light, &StateParser.hue_v1_state(&1, "state"))
-        hydrate(group_states, groups, :group, &group_state/1)
-        :ok
+        group_states |> Enum.reduce(snapshot, &hydrate_group/2) |> Observations.finish()
       end
+
+      :ok
     else
       {:error, _} = error -> error
       _ -> {:error, :missing_credentials}
     end
   end
 
-  defp hydrate(states, observations, type, parse) do
-    Enum.each(states, fn {id, resource} ->
-      if entry = Map.get(observations, to_string(id)) do
-        Observations.put(type, entry, parse.(resource))
-      end
-    end)
-  end
-
-  # A v1 group's "action" is the last command sent to the group as a whole; its
-  # "state.any_on" is whether any of its lamps is on now. Levels exist only in "action".
-  defp group_state(resource) do
-    parsed = StateParser.hue_v1_state(resource, "action")
-
-    case resource do
-      %{"state" => %{"any_on" => any_on}} when is_boolean(any_on) ->
-        Map.merge(parsed, StateParser.power_map(any_on))
-
-      _ ->
-        parsed
+  defp hydrate_light({id, resource}, snapshot) do
+    case snapshot.lights[to_string(id)] do
+      nil -> snapshot
+      entry -> Observations.light(snapshot, entry, StateParser.hue_v1_light_state(resource))
     end
   end
+
+  # The v1 "action" object is the last group command, not an observation.
+  # Until grouped_light reports a level or color, members supply those fields.
+  defp hydrate_group({id, %{"state" => %{"any_on" => any_on}}}, snapshot) do
+    Observations.group(snapshot, to_string(id), StateParser.power_map(any_on))
+  end
+
+  defp hydrate_group(_, snapshot), do: snapshot
 
   defp fetch_hue_endpoint(host, api_key, endpoint, get) do
     url = "http://#{host}/api/#{api_key}#{endpoint}"

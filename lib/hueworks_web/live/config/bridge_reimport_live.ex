@@ -55,7 +55,6 @@ defmodule HueworksWeb.BridgeReimportLive do
     plan =
       socket.assigns.plan
       |> ReviewPlan.put_entity_resolution(type, source_id, resolution)
-      |> sync_created_areas(socket.assigns.reimport.plan, socket.assigns.normalized_import)
 
     {:noreply, assign_review(socket, plan)}
   end
@@ -68,7 +67,6 @@ defmodule HueworksWeb.BridgeReimportLive do
     plan =
       socket.assigns.plan
       |> put_entity_destination(type, source_id, target_area_id)
-      |> sync_created_areas(socket.assigns.reimport.plan, socket.assigns.normalized_import)
 
     {:noreply, assign_review(socket, plan)}
   end
@@ -85,7 +83,6 @@ defmodule HueworksWeb.BridgeReimportLive do
         status,
         resolution
       )
-      |> sync_created_areas(socket.assigns.reimport.plan, socket.assigns.normalized_import)
 
     {:noreply, assign_review(socket, plan)}
   end
@@ -145,6 +142,9 @@ defmodule HueworksWeb.BridgeReimportLive do
   # the only conflict (`EntityMatch.same_entity_allowed/3`). "Delete old light"/"Delete old
   # group" deletes that stored row, so the bridge's entity is offered as new on the next
   # reimport; it is offered where the plan recorded the row's key (`old_row_deletable?`).
+  def item_resolution_options(%{status: :new, type: :light, required_by: [_ | _]}),
+    do: [{"Group only (hidden)", "do_not_import"}, {"Enable individual controls", "import"}]
+
   def item_resolution_options(%{status: status, type: type} = item) do
     status
     |> resolution_options(type)
@@ -250,6 +250,8 @@ defmodule HueworksWeb.BridgeReimportLive do
         socket.assigns.areas
       )
 
+    plan = sync_created_areas(plan, socket.assigns.reimport.plan, review.new)
+
     assign(socket,
       plan: plan,
       review: review,
@@ -267,44 +269,22 @@ defmodule HueworksWeb.BridgeReimportLive do
 
   defp list_areas, do: Repo.all(from(r in Area, order_by: [asc: r.name]))
 
-  defp sync_created_areas(plan, base_plan, normalized_import) do
+  defp sync_created_areas(plan, base_plan, new_by_area) do
+    targeted =
+      for area <- new_by_area,
+          item <- area.items,
+          item.selected? and is_nil(item.membership_warning) and
+            item.target_area_id == "bridge_area",
+          into: MapSet.new(),
+          do: Normalize.normalize_source_id(Normalize.fetch(item.incoming, :area_source_id))
+
     base_plan
     |> Normalize.fetch(:areas)
     |> Kernel.||(%{})
-    |> Enum.reduce(plan, fn {area_source_id, area_plan}, acc ->
-      if Normalize.fetch(area_plan, :action) == "skip" do
-        action =
-          if bridge_area_targeted?(acc, normalized_import, area_source_id),
-            do: "create",
-            else: "skip"
-
-        ReviewPlan.put_area(acc, area_source_id, %{
-          "action" => action,
-          "target_area_id" => nil
-        })
-      else
-        acc
-      end
-    end)
-  end
-
-  defp bridge_area_targeted?(plan, normalized_import, area_source_id) do
-    Enum.any?([:lights, :groups], fn type ->
-      normalized_import
-      |> Normalize.fetch(type)
-      |> Kernel.||([])
-      |> Enum.any?(fn entity ->
-        source_id = entity |> Normalize.fetch(:source_id) |> Normalize.normalize_source_id()
-
-        entity_area_source_id =
-          entity
-          |> Normalize.fetch(:area_source_id)
-          |> Normalize.normalize_source_id()
-
-        entity_area_source_id == area_source_id and
-          ReviewPlan.selected?(plan, type, source_id) and
-          ReviewPlan.entity_target_area(plan, type, source_id) == "bridge_area"
-      end)
+    |> Enum.filter(fn {_, area_plan} -> Normalize.fetch(area_plan, :action) == "skip" end)
+    |> Enum.reduce(plan, fn {id, _}, acc ->
+      action = if MapSet.member?(targeted, id), do: "create", else: "skip"
+      ReviewPlan.put_area(acc, id, %{"action" => action, "target_area_id" => nil})
     end)
   end
 
@@ -328,6 +308,7 @@ defmodule HueworksWeb.BridgeReimportLive do
            import_status: :applied,
            review: nil,
            completion_summary: transaction,
+           affected_areas: Hueworks.Scenes.Coverage.affected_areas(bridge.id),
            destructive_confirmation: []
          )
          |> put_notice(:info, message)}

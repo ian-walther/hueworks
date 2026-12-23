@@ -59,12 +59,7 @@ defmodule Hueworks.Subscription.HueEventStream.MapperTest do
     _ = State.put(:light, light_a.id, %{power: :off, brightness: 1, kelvin: 2700})
     _ = State.put(:light, light_b.id, %{power: :off, brightness: 1, kelvin: 2700})
 
-    state = %{
-      lights_by_id: %{},
-      groups_by_id: %{group.source_id => %{id: group.id}},
-      group_light_ids: %{},
-      group_lights: %{group.id => [light_a.id, light_b.id]}
-    }
+    state = Hueworks.Control.Indexes.observation_indexes(bridge.id, :hue)
 
     Mapper.handle_resource(
       %{
@@ -136,18 +131,7 @@ defmodule Hueworks.Subscription.HueEventStream.MapperTest do
 
     _ = State.put(:group, child.id, %{power: :on, brightness: 97, kelvin: 2793})
 
-    state = %{
-      lights_by_id: %{},
-      groups_by_id: %{parent.source_id => %{id: parent.id}, child.source_id => %{id: child.id}},
-      group_light_ids: %{
-        light_a.id => [parent.id, child.id],
-        light_b.id => [parent.id]
-      },
-      group_lights: %{
-        parent.id => [light_a.id, light_b.id],
-        child.id => [light_a.id]
-      }
-    }
+    state = Hueworks.Control.Indexes.observation_indexes(bridge.id, :hue)
 
     Mapper.handle_resource(
       %{
@@ -221,21 +205,7 @@ defmodule Hueworks.Subscription.HueEventStream.MapperTest do
     _ = State.put(:light, bedroom_light.id, %{power: :on})
     _ = State.put(:light, sitting_light.id, %{power: :on})
 
-    state = %{
-      lights_by_id: %{},
-      groups_by_id: %{
-        parent.source_id => %{id: parent.id},
-        sitting_area.source_id => %{id: sitting_area.id}
-      },
-      group_light_ids: %{
-        bedroom_light.id => [parent.id],
-        sitting_light.id => [parent.id, sitting_area.id]
-      },
-      group_lights: %{
-        parent.id => [bedroom_light.id, sitting_light.id],
-        sitting_area.id => [sitting_light.id]
-      }
-    }
+    state = Hueworks.Control.Indexes.observation_indexes(bridge.id, :hue)
 
     Mapper.handle_resource(
       %{
@@ -285,12 +255,7 @@ defmodule Hueworks.Subscription.HueEventStream.MapperTest do
 
     Repo.insert!(%GroupLight{group_id: group.id, light_id: light.id})
 
-    state = %{
-      lights_by_id: %{},
-      groups_by_id: %{group.source_id => %{id: group.id}},
-      group_light_ids: %{},
-      group_lights: %{group.id => [light.id]}
-    }
+    state = Hueworks.Control.Indexes.observation_indexes(bridge.id, :hue)
 
     Mapper.handle_resource(
       %{
@@ -349,15 +314,7 @@ defmodule Hueworks.Subscription.HueEventStream.MapperTest do
 
     _ = State.put(:light, light_b.id, %{power: :on, kelvin: 2500})
 
-    state = %{
-      lights_by_id: %{
-        light_a.source_id => %{id: light_a.id},
-        light_b.source_id => %{id: light_b.id}
-      },
-      groups_by_id: %{group.source_id => %{id: group.id}},
-      group_light_ids: %{light_a.id => [group.id], light_b.id => [group.id]},
-      group_lights: %{group.id => [light_a.id, light_b.id]}
-    }
+    state = Hueworks.Control.Indexes.observation_indexes(bridge.id, :hue)
 
     Mapper.handle_resource(
       %{
@@ -375,8 +332,8 @@ defmodule Hueworks.Subscription.HueEventStream.MapperTest do
 
   test "needs_refresh detects unknown light and group resources" do
     state = %{
-      lights_by_id: %{"11" => %{id: 1}},
-      groups_by_id: %{"21" => %{id: 2}},
+      lights: %{"11" => %{id: 1}},
+      groups: %{"21" => %{id: 2}},
       group_light_ids: %{},
       group_lights: %{}
     }

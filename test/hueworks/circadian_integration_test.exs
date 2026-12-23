@@ -1041,8 +1041,7 @@ defmodule Hueworks.CircadianIntegrationTest do
       z2m_lower: z2m_lower,
       z2m_upper: z2m_upper,
       z2m_group: z2m_group,
-      hue_mapper_state:
-        hue_mapper_state(hue_bridge, [solo_hue, hue_floor_a, hue_floor_b], [hue_group]),
+      hue_mapper_state: Hueworks.Control.Indexes.observation_indexes(hue_bridge.id, :hue),
       z2m_handler_state: z2m_handler_state(z2m_bridge)
     }
   end
@@ -1266,17 +1265,6 @@ defmodule Hueworks.CircadianIntegrationTest do
       {:ok, _state} =
         Z2MHandler.handle_message(["zigbee2mqtt", light.source_id], payload, handler_state)
     end)
-  end
-
-  defp hue_mapper_state(bridge, lights, groups) do
-    {group_light_ids, group_lights} = Mapper.load_group_maps(bridge.id)
-
-    %{
-      lights_by_id: Map.new(lights, &{&1.source_id, %{id: &1.id}}),
-      groups_by_id: Map.new(groups, &{&1.source_id, %{id: &1.id}}),
-      group_light_ids: group_light_ids,
-      group_lights: group_lights
-    }
   end
 
   defp z2m_handler_state(bridge) do

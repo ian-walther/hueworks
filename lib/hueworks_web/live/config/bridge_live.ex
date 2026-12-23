@@ -1,7 +1,7 @@
 defmodule HueworksWeb.BridgeLive do
   use Phoenix.LiveView
 
-  alias Hueworks.AppSettings
+  alias Hueworks.HomeAssistant.Export.Config, as: ExportConfig
   alias Hueworks.Bridges
   alias Hueworks.ConnectionTest.Message, as: ConnectionTestMessage
   alias Hueworks.Credentials
@@ -997,16 +997,9 @@ defmodule HueworksWeb.BridgeLive do
   defp default_connection_test_module(:z2m), do: Hueworks.ConnectionTest.Z2M
 
   defp ha_export_mqtt_connection do
-    settings = AppSettings.global_map()
-
-    case settings.ha_export_mqtt_host do
-      host when is_binary(host) and host != "" ->
-        %{
-          host: host,
-          port: settings.ha_export_mqtt_port,
-          username: settings.ha_export_mqtt_username,
-          password: settings.ha_export_mqtt_password
-        }
+    case ExportConfig.export_config() do
+      %{host: host} = config when is_binary(host) and host != "" ->
+        Map.take(config, [:host, :port, :username, :password])
 
       _ ->
         nil

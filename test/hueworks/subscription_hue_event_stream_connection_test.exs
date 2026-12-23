@@ -42,10 +42,10 @@ defmodule Hueworks.Subscription.HueEventStream.ConnectionTest do
       ref: ref,
       async_response: %HTTPoison.AsyncResponse{id: ref},
       buffer: "",
-      lights_by_id: %{},
-      groups_by_id: %{},
-      group_light_ids: %{},
-      group_lights: %{},
+      lights: %{},
+      groups: %{},
+      groups_by_light: %{},
+      group_members: %{},
       last_refresh_at: System.monotonic_time(:millisecond) - 3_000
     }
 
@@ -61,7 +61,7 @@ defmodule Hueworks.Subscription.HueEventStream.ConnectionTest do
     assert {:noreply, updated_state} =
              Connection.handle_info(%HTTPoison.AsyncChunk{id: ref, chunk: chunk}, state)
 
-    assert Map.has_key?(updated_state.lights_by_id, light.source_id)
+    assert Map.has_key?(updated_state.lights, light.source_id)
     assert State.get(:light, light.id) == %{power: :on, brightness: 72}
   end
 
@@ -94,10 +94,10 @@ defmodule Hueworks.Subscription.HueEventStream.ConnectionTest do
       ref: nil,
       async_response: nil,
       buffer: "",
-      lights_by_id: %{},
-      groups_by_id: %{},
-      group_light_ids: %{},
-      group_lights: %{},
+      lights: %{},
+      groups: %{},
+      groups_by_light: %{},
+      group_members: %{},
       last_refresh_at: 0
     }
 

@@ -16,14 +16,11 @@ defmodule Hueworks.Lights do
   alias Hueworks.Schemas.Area
   alias Hueworks.Repo
 
-  @doc "Each light's own Area, by light ID (nil for a light with none)."
-  def area_ids_by_light([]), do: %{}
-
-  def area_ids_by_light(light_ids) when is_list(light_ids) do
-    light_ids = Enum.uniq(light_ids)
-
-    Repo.all(from(l in Light, where: l.id in ^light_ids, select: {l.id, l.area_id}))
-    |> Map.new()
+  def drivable_ids_by_area do
+    from(l in Light, as: :light, where: not is_nil(l.area_id), select: {l.area_id, l.id})
+    |> Hueworks.Scenes.Membership.where_drivable()
+    |> Repo.all()
+    |> Enum.group_by(&elem(&1, 0), &elem(&1, 1))
   end
 
   def list_controllable_lights(include_disabled \\ false, include_linked \\ false) do
@@ -58,13 +55,13 @@ defmodule Hueworks.Lights do
 
   def get_light(id), do: Light |> Repo.get(id) |> Repo.preload(:extended_warm_profile)
 
-  def update_settings(%Light{} = light, attrs) when is_map(attrs) do
+  def update_settings(%Light{} = light, attrs, expected \\ %{}) when is_map(attrs) do
     attrs =
       attrs
       |> Map.replace_lazy(:display_name, &Util.normalize_display_name/1)
       |> normalize_canonical_light_attr()
 
-    EntitySettings.update(light, fn current ->
+    EntitySettings.update(light, expected, fn current ->
       with {:ok, updated} <- update_light(current, attrs) do
         {:ok, updated, %{light_ids: [updated.id], group_ids: []}}
       end

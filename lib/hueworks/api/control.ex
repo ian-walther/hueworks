@@ -5,13 +5,11 @@ defmodule Hueworks.Api.Control do
   alias Hueworks.Color
   alias Hueworks.Control.{State, TraceBuffer}
   alias Hueworks.ControlTargets
-  alias Hueworks.Groups
   alias Hueworks.Kelvin
-  alias Hueworks.Lights
   alias Hueworks.Lights.ManualControl
   alias Hueworks.Repo
   alias Hueworks.Scenes
-  alias Hueworks.Schemas.{Group, Light, Area, Scene}
+  alias Hueworks.Schemas.{Group, Area, Scene}
 
   @type kind :: :light | :group
 
@@ -113,43 +111,21 @@ defmodule Hueworks.Api.Control do
      }}
   end
 
-  defp fetch_target(:light, light_id) do
-    case ControlTargets.fetch_entity(:light, light_id) do
-      %Light{enabled: true, area_id: area_id} = light when is_integer(area_id) ->
-        {:ok,
-         %{
-           entity: light,
-           area_id: area_id,
-           light_ids: [light.id],
-           trace: trace("api.light_control", area_id)
-         }}
+  defp fetch_target(kind, id) do
+    case ControlTargets.fetch_entity(kind, id) do
+      %Group{enabled: true, lights: []} ->
+        {:error, :no_members}
 
-      _ ->
-        {:error, :not_found}
-    end
-  end
-
-  # A group is commanded through its members, each under its own Area, so the group's own
-  # Area may be unset. One none of whose members has an Area is not controllable.
-  defp fetch_target(:group, group_id) do
-    case ControlTargets.fetch_entity(:group, group_id) do
-      %Group{enabled: true} = group ->
-        case Groups.member_light_ids(group.id) do
-          [] ->
-            {:error, :no_members}
-
-          light_ids ->
-            if any_placed?(light_ids) do
-              {:ok,
-               %{
-                 entity: group,
-                 area_id: group.area_id,
-                 light_ids: light_ids,
-                 trace: trace("api.group_control", group.area_id)
-               }}
-            else
-              {:error, :not_found}
-            end
+      %{enabled: true} = entity ->
+        if ControlTargets.has_placed_light?(entity) do
+          {:ok,
+           %{
+             entity: entity,
+             light_ids: ControlTargets.control_target(entity),
+             trace: trace("api.#{kind}_control", entity.area_id)
+           }}
+        else
+          {:error, :not_found}
         end
 
       _ ->
@@ -157,17 +133,10 @@ defmodule Hueworks.Api.Control do
     end
   end
 
-  defp any_placed?(light_ids) do
-    light_ids
-    |> Lights.area_ids_by_light()
-    |> Map.values()
-    |> Enum.any?(&is_integer/1)
-  end
-
   defp normalize_control(entity, command) when is_map(command) do
     case Map.keys(command) do
       ["power"] -> normalize_power(Map.get(command, "power"))
-      ["brightness"] -> normalize_brightness(Map.get(command, "brightness"))
+      ["brightness"] -> normalize_brightness(entity, command["brightness"])
       ["kelvin"] -> normalize_kelvin(entity, Map.get(command, "kelvin"))
       ["color"] -> normalize_color(entity, Map.get(command, "color"))
       _ -> {:error, :invalid_control}
@@ -186,7 +155,10 @@ defmodule Hueworks.Api.Control do
 
   defp normalize_power(_power), do: {:error, :invalid_control}
 
-  defp normalize_brightness(value) when is_integer(value) and value in 1..100 do
+  defp normalize_brightness(%{supports_brightness: false}, _value),
+    do: {:error, :unsupported_capability}
+
+  defp normalize_brightness(_entity, value) when is_integer(value) and value in 1..100 do
     {:ok,
      %{
        kind: :manual,
@@ -195,7 +167,7 @@ defmodule Hueworks.Api.Control do
      }}
   end
 
-  defp normalize_brightness(_value), do: {:error, :invalid_control}
+  defp normalize_brightness(_entity, _value), do: {:error, :invalid_control}
 
   defp normalize_kelvin(%{supports_temp: true} = entity, value) when is_integer(value) do
     {min_kelvin, max_kelvin} = Kelvin.derive_range(entity)
@@ -219,21 +191,16 @@ defmodule Hueworks.Api.Control do
 
   defp normalize_color(%{supports_color: true}, %{"hue" => hue, "saturation" => saturation})
        when is_integer(hue) and hue in 0..360 and is_integer(saturation) and saturation in 0..100 do
-    case Color.hs_to_xy(hue, saturation) do
-      {x, y} when is_number(x) and is_number(y) ->
-        {:ok,
-         %{
-           kind: :manual,
-           desired: %{power: :on, x: x, y: y},
-           accepted_intent: %{"color" => %{"hue" => hue, "saturation" => saturation}}
-         }}
+    {x, y} = Color.hs_to_xy(hue, saturation)
 
-      _ ->
-        {:error, :invalid_control}
-    end
+    {:ok,
+     %{
+       kind: :manual,
+       desired: %{power: :on, x: x, y: y},
+       accepted_intent: %{"color" => %{"hue" => hue, "saturation" => saturation}}
+     }}
   end
 
-  defp normalize_color(%{supports_color: true}, _value), do: {:error, :invalid_control}
   defp normalize_color(_entity, _value), do: {:error, :invalid_control}
 
   # The reply lists what was applied. A color (sent with `power: :on`) to lights whose own
@@ -250,11 +217,11 @@ defmodule Hueworks.Api.Control do
   defp applied_intent(_target, control), do: control.accepted_intent
 
   defp dispatch(target, %{kind: :power, power: power}) do
-    ManualControl.apply_power_action(target.area_id, target.light_ids, power, trace: target.trace)
+    ManualControl.apply_power_action(target.light_ids, power, trace: target.trace)
   end
 
   defp dispatch(target, %{kind: :manual, desired: desired}) do
-    ManualControl.apply_updates(target.area_id, target.light_ids, desired, trace: target.trace)
+    ManualControl.apply_updates(target.light_ids, desired, trace: target.trace)
   end
 
   defp plan_summary(trace_id) do

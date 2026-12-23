@@ -8,6 +8,7 @@ defmodule HueworksWeb.AreasLive do
   alias Hueworks.PresenceInputs
   alias Hueworks.Areas
   alias Hueworks.Scenes
+  alias Hueworks.Scenes.Coverage
   alias Hueworks.Schemas.Scene
   alias Hueworks.Util
 
@@ -23,6 +24,7 @@ defmodule HueworksWeb.AreasLive do
     {:ok,
      assign(socket,
        areas: areas,
+       coverage: Coverage.counts_by_area(),
        active_scene_by_area: scene_assigns.active_scene_by_area,
        modal_open: false,
        edit_mode: :new,
@@ -42,8 +44,11 @@ defmodule HueworksWeb.AreasLive do
   # A scene saved or deleted elsewhere reloads the Areas only: `refresh_areas/1` would also
   # close the Area modal and clear the name being typed.
   def handle_info({event, %Scene{}}, socket) when event in [:scene_saved, :scene_deleted] do
-    {:noreply, assign(socket, areas: Areas.list_areas_with_children())}
+    {:noreply, reload_catalog(socket)}
   end
+
+  def handle_info({event, _id}, socket) when event in [:bridge_import_applied, :bridge_deleted],
+    do: {:noreply, reload_catalog(socket)}
 
   def handle_info(_message, socket), do: {:noreply, socket}
 
@@ -280,12 +285,17 @@ defmodule HueworksWeb.AreasLive do
     |> put_notice(:error, "#{summary}: #{Util.format_reason(changeset)}.")
   end
 
+  defp reload_catalog(socket) do
+    assign(socket, areas: Areas.list_areas_with_children(), coverage: Coverage.counts_by_area())
+  end
+
   defp refresh_areas(socket) do
     areas = Areas.list_areas_with_children()
     scene_assigns = active_scene_assigns(areas)
 
     assign(socket,
       areas: areas,
+      coverage: Coverage.counts_by_area(),
       active_scene_by_area: scene_assigns.active_scene_by_area,
       modal_open: false,
       edit_mode: :new,

@@ -296,7 +296,7 @@ defmodule Hueworks.Control.Bootstrap.Z2MTest do
     assert %{power: :off} = State.get(:light, upper.id)
   end
 
-  test "bootstrap recomputes group kelvin from mapped member states" do
+  test "bootstrap uses each entity's own calibrated reading when the group and members disagree" do
     original_supervisor =
       Application.get_env(:hueworks, :z2m_bootstrap_tortoise_supervisor_module)
 
@@ -373,7 +373,7 @@ defmodule Hueworks.Control.Bootstrap.Z2MTest do
 
     assert State.get(:light, lower.id) == %{power: :on, kelvin: 3043}
     assert State.get(:light, upper.id) == %{power: :on, kelvin: 3043}
-    assert State.get(:group, group.id) == %{power: :on, kelvin: 3043}
+    assert State.get(:group, group.id) == %{power: :on, kelvin: 2304}
   end
 
   defmodule TortoiseStub do

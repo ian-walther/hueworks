@@ -1,13 +1,10 @@
 defmodule HueworksWeb.LightsLive.MessageFlow do
   @moduledoc false
 
-  alias Hueworks.Control.State
   alias HueworksWeb.LightsLive.Loader
   alias HueworksWeb.LightsLive.StateUpdates
 
   def refresh(assigns) when is_map(assigns) do
-    State.bootstrap()
-
     assigns
     |> Loader.reload_assigns()
     |> Map.put(:status, "Reloaded database snapshot")

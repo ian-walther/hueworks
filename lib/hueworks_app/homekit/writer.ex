@@ -27,6 +27,7 @@ defmodule Hueworks.HomeKit.Writer do
   alias Hueworks.Color
   alias Hueworks.Control.{DesiredState, State, TransitionPolicy}
   alias Hueworks.DebugLogging
+  alias Hueworks.Groups
   alias Hueworks.HomeKit.{ValueCache, ValueStore}
   alias Hueworks.Lights.ManualControl
   alias Hueworks.Scenes
@@ -82,16 +83,14 @@ defmodule Hueworks.HomeKit.Writer do
         {:submit, key, area_id, target, characteristic, value, generation, submitted_at_ms},
         state
       ) do
-    pending =
-      case mergeable_index(state.pending, key, area_id) do
+    {pending, index} =
+      case mergeable_index(state.pending, key, area_id, target) do
         nil ->
-          state.pending ++ [new_entry(key, area_id, target, submitted_at_ms)]
+          {state.pending ++ [new_entry(key, area_id, target, submitted_at_ms)], -1}
 
         index ->
-          List.update_at(state.pending, index, &%{&1 | target: target})
+          {state.pending, index}
       end
-
-    index = mergeable_index(pending, key, area_id)
 
     pending =
       List.update_at(pending, index, fn entry ->
@@ -186,20 +185,15 @@ defmodule Hueworks.HomeKit.Writer do
     }
   end
 
-  # The most recent pending entry for `key` can absorb a new write only if nothing for
-  # the same area was accepted after it.
-  defp mergeable_index(pending, key, area_id) do
+  # Don't merge across a membership change or overtake another write in the Area.
+  defp mergeable_index(pending, key, area_id, target) do
     pending
     |> Enum.with_index()
-    |> Enum.filter(fn {entry, _index} -> entry.key == key end)
+    |> Enum.filter(fn {entry, _} -> entry.key == key or entry.area_id == area_id end)
     |> List.last()
     |> case do
-      nil ->
-        nil
-
-      {_entry, index} ->
-        boundary? = pending |> Enum.drop(index + 1) |> Enum.any?(&(&1.area_id == area_id))
-        if boundary?, do: nil, else: index
+      {%{key: ^key, area_id: ^area_id, target: ^target}, index} -> index
+      _ -> nil
     end
   end
 
@@ -286,7 +280,14 @@ defmodule Hueworks.HomeKit.Writer do
 
   defp apply_entry(%{key: {kind, id}, target: target, attrs: attrs} = entry) do
     started_ms = now_ms()
-    result = apply_attrs(target, attrs, entry.submitted_at_ms)
+
+    result =
+      if kind == :group and Enum.sort(Groups.member_light_ids(id)) != target.light_ids do
+        {:error, :group_membership_changed}
+      else
+        apply_attrs(target, attrs, entry.submitted_at_ms)
+      end
+
     log_applied(entry.key, attrs, entry.submitted_at_ms, started_ms, result)
 
     case result do
@@ -314,17 +315,17 @@ defmodule Hueworks.HomeKit.Writer do
     :ok
   end
 
-  defp apply_attrs(%{area_id: area_id, light_ids: light_ids} = target, attrs, submitted_at_ms) do
+  defp apply_attrs(%{light_ids: light_ids} = target, attrs, submitted_at_ms) do
     trace = trace(target, submitted_at_ms)
     levels = level_desired(target, attrs)
 
     cond do
       # Brightness 0 is a power-off request, as in Home Assistant.
       attrs[:on] == false or attrs[:brightness] == 0 ->
-        ManualControl.apply_power_action(area_id, light_ids, :off, trace: trace)
+        ManualControl.apply_power_action(light_ids, :off, trace: trace)
 
       attrs[:on] == true and levels == %{} ->
-        ManualControl.apply_power_action(area_id, light_ids, :on, trace: trace)
+        ManualControl.apply_power_action(light_ids, :on, trace: trace)
 
       # Each light is judged on its own: one that is on takes the levels, one that is off
       # comes on at the manual baseline overridden by them. With a scene active the levels
@@ -332,7 +333,6 @@ defmodule Hueworks.HomeKit.Writer do
       # rule applies only the power-on.
       attrs[:on] == true ->
         ManualControl.apply_updates(
-          area_id,
           light_ids,
           Map.put(levels, :power, :on),
           level_opts(trace)
@@ -344,7 +344,6 @@ defmodule Hueworks.HomeKit.Writer do
       # whose lights are all on is refused. Color writes with no On stay level-only.
       levels != %{} ->
         ManualControl.apply_updates(
-          area_id,
           light_ids,
           brightness_power_request(attrs, levels),
           level_opts(trace)

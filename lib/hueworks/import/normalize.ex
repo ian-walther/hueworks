@@ -141,22 +141,6 @@ defmodule Hueworks.Import.Normalize do
 
   defp normalize_cached_capability_value(value), do: value
 
-  def min_reported_kelvin([]), do: nil
-
-  def min_reported_kelvin(members) do
-    case shared_reported_kelvin_range(members) do
-      {min_kelvin, _max_kelvin} -> min_kelvin
-    end
-  end
-
-  def max_reported_kelvin([]), do: nil
-
-  def max_reported_kelvin(members) do
-    case shared_reported_kelvin_range(members) do
-      {_min_kelvin, max_kelvin} -> max_kelvin
-    end
-  end
-
   defp shared_reported_kelvin_range([]), do: {nil, nil}
 
   defp shared_reported_kelvin_range(members) do

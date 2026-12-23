@@ -1131,6 +1131,162 @@ defmodule Hueworks.AreasSceneBuilderFlowTest do
     assert Repo.aggregate(Scene, :count) == 1
   end
 
+  describe "scene coverage after a catalog change" do
+    setup do
+      area = insert_area()
+      bridge = insert_bridge()
+      a = insert_light(area, bridge, %{name: "Left", supports_color: true})
+      b = insert_light(area, bridge, %{name: "Right", supports_color: true})
+      {:ok, input} = Hueworks.PresenceInputs.create_input(area.id, %{name: "Hall motion"})
+      {:ok, state} = Hueworks.Scenes.create_manual_light_state("Warm", %{"brightness" => "55"})
+
+      [day, night] =
+        for name <- ["Day", "Night"] do
+          {:ok, scene} =
+            Hueworks.Scenes.create_scene_with_components(%{name: name, area_id: area.id}, [
+              %{
+                name: "Lamps",
+                light_state_id: state.id,
+                light_ids: [a.id, b.id],
+                light_defaults: %{a.id => :follow_presence, b.id => :force_off},
+                light_presence_inputs: %{a.id => input.id}
+              }
+            ])
+
+          scene
+        end
+
+      c = insert_light(area, bridge, %{name: "New lamp", enabled: false, supports_color: false})
+      group = insert_group(area, bridge, %{name: "All"})
+      for light <- [a, b, c], do: insert_group_light(group, light)
+      insert_light(area, bridge, %{name: "Unused", enabled: false})
+      %{area: area, a: a, b: b, c: c, day: day, night: night, input: input}
+    end
+
+    test "repair refreshes the active scene without relatching an existing manual override",
+         ctx do
+      %{area: area, day: day, conn: conn, c: c, a: a} = ctx
+      assert {:ok, _, _} = Hueworks.Scenes.activate_scene(day.id)
+      assert {:ok, _} = Hueworks.Lights.ManualControl.apply_power_action([a.id], :on)
+      assert %{power: :on} = DesiredState.get(:light, a.id)
+      before = ActiveScenes.get_for_area(area.id)
+      assert before.power_overrides != %{}
+
+      {:ok, view, _} = live(conn, "/areas/#{area.id}/scene-coverage")
+      render_change(view, "copy_from", %{"source_id" => to_string(a.id)})
+      render_click(view, "save_assignments")
+      assert %{power: :off} = DesiredState.get(:light, c.id)
+      assert %{power: :on} = DesiredState.get(:light, a.id)
+      assert ActiveScenes.get_for_area(area.id).power_overrides == before.power_overrides
+      assert ActiveScenes.get_for_area(area.id).scene_id == day.id
+    end
+
+    test "an older open editor cannot erase a new light's coverage", ctx do
+      %{area: area, day: day, conn: conn, c: c, a: a} = ctx
+      Repo.delete_all(from(g in GroupLight, where: g.light_id == ^c.id))
+      {:ok, editor, _} = live(conn, "/areas/#{area.id}/scenes/#{day.id}/edit")
+      group = Repo.get_by!(Group, name: "All")
+      insert_group_light(group, c)
+
+      Repo.insert!(%SceneComponentLight{
+        scene_component_id: assignment(day, a).scene_component_id,
+        light_id: c.id,
+        default_power: :force_on
+      })
+
+      assert render_click(editor, "save_scene", %{"name" => "Stale"}) =~ "changed"
+      refute Repo.get!(Scene, day.id).display_name == "Stale"
+      assert assignment(day, c).default_power == :force_on
+    end
+
+    test "copy once across gaps, overriding one scene, without replacing existing components",
+         ctx do
+      %{area: area, day: day, night: night, conn: conn, a: a, b: b, c: c, input: input} = ctx
+      old = Repo.all(SceneComponentLight)
+      path = "/areas/#{area.id}/scene-coverage"
+      {:ok, areas, _} = live(conn, "/areas")
+      assert has_element?(areas, "a[href='#{path}']", "Review scene assignments")
+      {:ok, view, html} = live(conn, path)
+      assert html =~ "New lamp"
+      refute html =~ "Unused"
+      render_change(view, "copy_from", %{"source_id" => to_string(a.id)})
+      assert has_element?(view, "#scene-#{day.id}-preview", "Hall motion")
+      assert has_element?(view, "#scene-#{night.id}-preview", "Follow Presence")
+      assert Repo.all(SceneComponentLight) == old
+
+      render_change(view, "choose_scene", %{
+        "scene_id" => to_string(night.id),
+        "source_id" => to_string(b.id)
+      })
+
+      render_click(view, "save_assignments")
+      assert has_element?(view, "#coverage-complete")
+      assert Enum.all?(old, &(&1 in Repo.all(SceneComponentLight)))
+      assert assignment(day, c).default_power == :follow_presence
+      assert assignment(day, c).presence_input_id == input.id
+      assert assignment(night, c).default_power == :force_off
+      refute assignment(night, c).presence_input_id
+      refute Repo.get!(Light, c.id).enabled
+      refute has_element?(areas, "a[href='#{path}']")
+    end
+
+    test "never overwrites a concurrent assignment or partially applies a stale preview", ctx do
+      %{area: area, conn: conn, c: c, a: a, day: day, night: night} = ctx
+      {:ok, view, _} = live(conn, "/areas/#{area.id}/scene-coverage")
+      render_change(view, "copy_from", %{"source_id" => to_string(a.id)})
+
+      Repo.insert!(%SceneComponentLight{
+        scene_component_id: assignment(night, a).scene_component_id,
+        light_id: c.id,
+        default_power: :force_on
+      })
+
+      assert render_click(view, "save_assignments") =~ "changed"
+      refute assignment(day, c)
+      assert assignment(night, c).default_power == :force_on
+      render_change(view, "copy_from", %{"source_id" => to_string(a.id)})
+      render_click(view, "save_assignments")
+      assert assignment(day, c).default_power == :follow_presence
+      assert assignment(night, c).default_power == :force_on
+    end
+
+    test "a white bulb cannot copy a color state; compatible scenes can be saved and resumed",
+         ctx do
+      %{area: area, conn: conn, c: c, a: a, day: day, night: night} = ctx
+
+      {:ok, blue} =
+        Hueworks.Scenes.create_manual_light_state("Blue", %{
+          "mode" => "color",
+          "brightness" => "75",
+          "hue" => "210",
+          "saturation" => "60"
+        })
+
+      component = Repo.get!(SceneComponent, assignment(night, a).scene_component_id)
+      component |> Ecto.Changeset.change(light_state_id: blue.id) |> Repo.update!()
+      path = "/areas/#{area.id}/scene-coverage"
+      {:ok, view, _} = live(conn, path)
+      render_change(view, "copy_from", %{"source_id" => to_string(a.id)})
+      refute has_element?(view, "#scene-#{night.id}-choice option[value='#{a.id}']")
+      render_click(view, "save_assignments")
+      assert assignment(day, c)
+      refute assignment(night, c)
+      {:ok, resumed, _} = live(conn, path)
+      assert has_element?(resumed, "a[href='/areas/#{area.id}/scenes/#{night.id}/edit']")
+      refute has_element?(resumed, "#scene-#{day.id}-choice")
+    end
+  end
+
+  defp assignment(scene, light) do
+    Repo.one(
+      from(l in SceneComponentLight,
+        join: c in SceneComponent,
+        on: c.id == l.scene_component_id,
+        where: c.scene_id == ^scene.id and l.light_id == ^light.id
+      )
+    )
+  end
+
   describe "a scene save that cannot store its components" do
     setup do
       area = insert_area()

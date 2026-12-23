@@ -66,11 +66,11 @@ defmodule Hueworks.ControlCoreBugHuntTest do
       activate_manual_scene!(area, [covered], 50)
       drain(ctx)
 
-      assert {:ok, _attrs} = ManualControl.apply_power_action(area.id, [covered.id], :off)
+      assert {:ok, _attrs} = ManualControl.apply_power_action([covered.id], :off)
       drain(ctx)
       assert dispatched_power(ctx, covered.id) == :off
 
-      assert {:ok, _attrs} = ManualControl.apply_power_action(area.id, [added_later.id], :on)
+      assert {:ok, _attrs} = ManualControl.apply_power_action([added_later.id], :on)
       drain(ctx)
       assert dispatched_power(ctx, added_later.id) == :on
     end
@@ -102,7 +102,7 @@ defmodule Hueworks.ControlCoreBugHuntTest do
       State.put(:light, homekit_lamp.id, %{power: :off})
 
       assert {:ok, _diff} =
-               ManualControl.apply_updates(area.id, [added_later.id], %{
+               ManualControl.apply_updates([added_later.id], %{
                  power: :on,
                  brightness: 40
                })
@@ -129,10 +129,10 @@ defmodule Hueworks.ControlCoreBugHuntTest do
       dining_light = insert_light!(ctx.bridge, dining, "Dining Pendant")
       zone = insert_group!(ctx.bridge, kitchen, "Downstairs Zone", [kitchen_light, dining_light])
 
-      {area_id, light_ids} = ControlTargets.control_target(:group, zone.id)
+      light_ids = ControlTargets.control_target(zone)
       assert Enum.sort(light_ids) == Enum.sort([kitchen_light.id, dining_light.id])
 
-      assert {:ok, _attrs} = ManualControl.apply_power_action(area_id, light_ids, :on)
+      assert {:ok, _attrs} = ManualControl.apply_power_action(light_ids, :on)
       drain(ctx)
 
       assert dispatched_power(ctx, kitchen_light.id) == :on
@@ -151,10 +151,10 @@ defmodule Hueworks.ControlCoreBugHuntTest do
       assert DesiredState.get(:light, dining_light.id).brightness == 50
 
       assert {:error, :scene_active_manual_adjustment_not_allowed} =
-               ManualControl.apply_updates(dining.id, [dining_light.id], %{brightness: 10})
+               ManualControl.apply_updates([dining_light.id], %{brightness: 10})
 
-      {area_id, light_ids} = ControlTargets.control_target(:group, zone.id)
-      _result = ManualControl.apply_updates(area_id, light_ids, %{brightness: 10})
+      light_ids = ControlTargets.control_target(zone)
+      _result = ManualControl.apply_updates(light_ids, %{brightness: 10})
 
       assert DesiredState.get(:light, dining_light.id).brightness == 50
     end
@@ -165,7 +165,7 @@ defmodule Hueworks.ControlCoreBugHuntTest do
       unassigned = insert_light!(ctx.bridge, nil, "Unassigned Lamp")
 
       assert {:error, {:invalid_area_id, nil}} =
-               ManualControl.apply_updates(nil, [unassigned.id], %{brightness: 50})
+               ManualControl.apply_updates([unassigned.id], %{brightness: 50})
 
       assert {:error, message} = LightsLiveActions.dispatch("light", unassigned.id, :on)
       assert is_binary(message)
@@ -183,7 +183,7 @@ defmodule Hueworks.ControlCoreBugHuntTest do
       zone = insert_group!(ctx.bridge, kitchen, "Downstairs Zone", [kitchen_light, dining_light])
 
       assert {:ok, _group} =
-               LightsLiveEditor.save("group", zone.id, %{
+               LightsLiveEditor.save(zone, %{
                  "display_name" => "Downstairs",
                  "area_id" => Integer.to_string(kitchen.id),
                  "enabled" => "true",
@@ -204,7 +204,7 @@ defmodule Hueworks.ControlCoreBugHuntTest do
       zone = insert_group!(ctx.bridge, nil, "Whole House", [kitchen_light, dining_light])
 
       assert {:ok, _group} =
-               LightsLiveEditor.save("group", zone.id, %{
+               LightsLiveEditor.save(zone, %{
                  "display_name" => "Everything",
                  "area_id" => "",
                  "enabled" => "true",
@@ -275,7 +275,7 @@ defmodule Hueworks.ControlCoreBugHuntTest do
   end
 
   describe "BH-CTL-2: a bridge group is commanded only when HueWorks tracks every light in it" do
-    test "a Hue room imported with one light left out is not commanded as a group" do
+    test "a Hue room's required hidden light is not switched by a command meant for its sibling" do
       hue =
         insert_bridge!(%{
           type: :hue,
@@ -318,16 +318,23 @@ defmodule Hueworks.ControlCoreBugHuntTest do
       sofa = Repo.get_by!(Light, bridge_id: hue.id, source_id: "1")
       room = Repo.get_by!(Group, bridge_id: hue.id, source_id: "1")
 
-      # Controls: only the sofa light was imported, and the room group landed in its Area.
-      refute Repo.get_by(Light, bridge_id: hue.id, source_id: "2")
+      aquarium = Repo.get_by!(Light, bridge_id: hue.id, source_id: "2")
+      refute aquarium.enabled
+      assert aquarium.area_id == sofa.area_id
       assert is_integer(sofa.area_id)
       assert room.area_id == sofa.area_id
 
+      DesiredState.put(:light, aquarium.id, %{power: :off})
       DesiredState.put(:light, sofa.id, %{power: :on})
       actions = Planner.plan_area(sofa.area_id, %{{:light, sofa.id} => %{power: :on}})
 
       # A command to the room group on the bridge also switches the aquarium light.
       assert Enum.map(actions, &{&1.type, &1.id}) == [{:light, sofa.id}]
+
+      DesiredState.put(:light, aquarium.id, %{power: :on})
+      both = Map.new([sofa, aquarium], &{{:light, &1.id}, %{power: :on}})
+      assert [%{type: :group, id: id}] = Planner.plan_area(sofa.area_id, both)
+      assert id == room.id
     end
   end
 
@@ -352,7 +359,7 @@ defmodule Hueworks.ControlCoreBugHuntTest do
       assert :ok = Executor.enqueue([queued], server: ctx.server, mode: :append)
       assert {:light, queued_light.id} in queued_targets(ctx)
 
-      assert {:ok, _attrs} = ManualControl.apply_power_action(area.id, [tapped_light.id], :on)
+      assert {:ok, _attrs} = ManualControl.apply_power_action([tapped_light.id], :on)
 
       assert {:light, queued_light.id} in queued_targets(ctx)
     end

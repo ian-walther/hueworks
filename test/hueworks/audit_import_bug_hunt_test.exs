@@ -567,13 +567,15 @@ defmodule Hueworks.AuditImportBugHuntTest do
 
     loft = Repo.insert!(%Area{name: "Loft"})
 
-    # The operator unchecks the Attic's and the Shed's only lights, and merges the Attic into
+    # The operator unchecks the Attic and Shed lights and groups, and merges the Attic into
     # the existing Loft. The Shed keeps its default, "Create area".
     plan =
       normalized
       |> setup_plan()
       |> ReviewPlan.toggle_entity(:lights, "2")
       |> ReviewPlan.toggle_entity(:lights, "3")
+      |> ReviewPlan.toggle_entity(:groups, "2")
+      |> ReviewPlan.toggle_entity(:groups, "3")
       |> ReviewPlan.put_area("2", %{
         "action" => "merge",
         "target_area_id" => Integer.to_string(loft.id)

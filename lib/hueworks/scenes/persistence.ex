@@ -5,7 +5,7 @@ defmodule Hueworks.Scenes.Persistence do
   alias Hueworks.DomainEvents
   alias Hueworks.ForeignKeys
   alias Hueworks.Repo
-  alias Hueworks.Scenes.Components
+  alias Hueworks.Scenes.{Components, Coverage}
   alias Hueworks.Schemas.{Area, Scene}
 
   def create(attrs) when is_map(attrs) do
@@ -42,14 +42,16 @@ defmodule Hueworks.Scenes.Persistence do
   # publishes nothing, so a deleted active scene is cleared the way a deactivation is: after
   # the delete commits, and only when this scene was the Area's active one.
   def delete(%Scene{} = scene) do
-    active? =
-      match?(%{scene_id: id} when id == scene.id, ActiveScenes.get_for_area(scene.area_id))
+    ActiveScenes.with_current(scene.area_id, fn current ->
+      active? =
+        match?(%{scene_id: id} when id == scene.id, current)
 
-    scene
-    |> Repo.delete()
-    |> tap(fn
-      {:ok, _deleted} when active? -> ActiveScenes.clear_for_area(scene.area_id)
-      _result -> :ok
+      scene
+      |> Repo.delete()
+      |> tap(fn
+        {:ok, _deleted} when active? -> ActiveScenes.clear_locked(scene.area_id)
+        _result -> :ok
+      end)
     end)
     |> sync_delete()
   end
@@ -57,9 +59,12 @@ defmodule Hueworks.Scenes.Persistence do
   defp save_with_components(changeset, write, components) do
     Repo.transaction(fn ->
       with {:ok, scene} <- ForeignKeys.write(changeset, [{:area_id, Area}], write),
-           {:ok, _} <- Components.replace(scene, components) do
+           {:ok, _} <- Components.replace(scene, components),
+           false <- Coverage.missing?(scene.id) do
         scene
       else
+        # The editor may have been open across an import or an Area edit.
+        true -> Repo.rollback(:coverage_changed)
         {:error, reason} -> Repo.rollback(reason)
       end
     end)

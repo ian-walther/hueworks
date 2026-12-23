@@ -109,7 +109,6 @@ defmodule Hueworks.Audit2ControlBugHuntTest do
           :group,
           ctx.zone.id,
           ~s({"state":"ON"}),
-          %{},
           fn _topic, _payload, _opts -> :ok end
         )
 

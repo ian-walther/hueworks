@@ -118,12 +118,15 @@ defmodule Hueworks.HomeAssistant.Export.Messages.Discovery do
       "payload_available" => "online",
       "payload_not_available" => "offline",
       "json_attributes_topic" => Topics.entity_attributes_topic(kind, entity.id),
-      "brightness_scale" => 100,
       "supported_color_modes" => State.supported_color_modes(entity),
       "transition" => false,
       "device" => area_device(entity)
     }
     |> Util.put_unless_nil("configuration_url", configuration_url(config))
+    |> Util.put_unless_nil(
+      "brightness_scale",
+      if(Map.get(entity, :supports_brightness, true), do: 100)
+    )
     |> State.maybe_put_kelvin_range(entity)
   end
 

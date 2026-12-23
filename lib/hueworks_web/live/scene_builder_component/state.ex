@@ -4,7 +4,6 @@ defmodule HueworksWeb.SceneBuilderComponent.State do
   alias Hueworks.Groups.Topology
   alias Hueworks.Scenes.Builder
   alias Hueworks.Scenes.LightStates
-  alias Hueworks.Scenes.PowerPolicy
   alias Hueworks.Util
   alias HueworksWeb.SceneBuilderComponent.Component
   alias HueworksWeb.SceneBuilderComponent.State.CustomState
@@ -119,33 +118,11 @@ defmodule HueworksWeb.SceneBuilderComponent.State do
     |> Topology.presentation_tree(component.light_ids)
   end
 
-  def component_groups(component, groups, area_light_ids) do
-    component = Component.new(component)
-    component_light_ids = MapSet.new(component.light_ids)
-
-    groups
-    |> Enum.filter(fn group ->
-      group_light_ids = Builder.group_area_light_ids(group, area_light_ids)
-
-      group_light_ids != [] and
-        Enum.all?(group_light_ids, &MapSet.member?(component_light_ids, &1))
-    end)
-    |> Enum.sort_by(fn group ->
-      {-Enum.count(component_group_light_ids(component, group, area_light_ids)),
-       group |> display_name() |> String.downcase(), group.id}
-    end)
-  end
-
-  def component_group_light_ids(component, group, area_light_ids),
-    do: Policy.component_group_light_ids(component, group, area_light_ids)
-
   def group_default_power(component, group, area_light_ids),
     do: Policy.group_default_power(component, group, area_light_ids)
 
   def group_presence_input_id(component, group, area_light_ids),
     do: Policy.group_presence_input_id(component, group, area_light_ids)
-
-  def power_policy_label(policy), do: PowerPolicy.label(policy)
 
   def selected_state_id(component), do: CustomState.selected_state_id(component)
   def selected_state_value(component), do: CustomState.selected_state_value(component)

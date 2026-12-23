@@ -71,8 +71,6 @@ defmodule Hueworks.Control.Z2MPayload do
     end
   end
 
-  defp with_transition(:ignore, _opts), do: :ignore
-
   defp with_transition(payload, opts) when is_map(payload) do
     case Transition.seconds(opts) do
       value when is_number(value) -> Map.put(payload, "transition", value)

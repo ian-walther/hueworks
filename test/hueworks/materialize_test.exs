@@ -466,7 +466,7 @@ defmodule Hueworks.Import.MaterializeTest do
     refute Repo.get_by(GroupLight, group_id: group.id, light_id: existing_light.id)
   end
 
-  test "reimport preserve action keeps group memberships when upstream members do not resolve" do
+  test "reimport retires stale members but keeps an unresolvable group for repair" do
     bridge = insert_bridge()
 
     existing_light =
@@ -502,7 +502,8 @@ defmodule Hueworks.Import.MaterializeTest do
 
     :ok = Materialize.materialize(bridge, normalized, plan)
 
-    assert Repo.get_by(GroupLight, group_id: group.id, light_id: existing_light.id)
+    refute Repo.get_by(GroupLight, group_id: group.id, light_id: existing_light.id)
+    assert Repo.get!(Group, group.id).metadata["unresolved_members"] == ["light.missing_member"]
   end
 
   test "reimport with no selected entities does not create imported areas" do
@@ -994,7 +995,7 @@ defmodule Hueworks.Import.MaterializeTest do
     assert Repo.get_by(GroupLight, group_id: ha_group.id, light_id: ha_light.id)
   end
 
-  test "reimport aborts when a selected HA group duplicate is invalidated by member choices" do
+  test "reimport skips a new HA group when its duplicate member is explicitly declined" do
     hue_bridge = insert_bridge(%{type: :hue, import_complete: true})
 
     hue_light =
@@ -1048,8 +1049,7 @@ defmodule Hueworks.Import.MaterializeTest do
       }
     }
 
-    assert {:error, {:invalid_duplicate, :group, "light.hue_group"}} =
-             Materialize.materialize(ha_bridge, normalized, plan)
+    assert :ok = Materialize.materialize(ha_bridge, normalized, plan)
 
     refute Repo.get_by(Light, bridge_id: ha_bridge.id, source_id: "light.hue_lamp")
     refute Repo.get_by(Group, bridge_id: ha_bridge.id, source_id: "light.hue_group")

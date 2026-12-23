@@ -57,14 +57,7 @@ defmodule HueworksWeb.LightsLive.EditFlowTest do
         enabled: true
       })
 
-    assigns =
-      EditFlow.close()
-      |> Map.merge(%{
-        edit_target_type: "light",
-        edit_target_id: light.id,
-        edit_modal_open: true,
-        filter_session_id: nil
-      })
+    {:ok, assigns} = EditFlow.open("light", light.id)
 
     reload_fun = fn _assigns -> %{lights: [:reloaded], status: nil} end
 
@@ -89,7 +82,7 @@ defmodule HueworksWeb.LightsLive.EditFlowTest do
 
     assert {:ok, %{edit_display_name: "Task Lamp"}} =
              EditFlow.run(
-               "update_display_name",
+               "update_edit_fields",
                %{"display_name" => "Task Lamp"},
                assigns,
                fn current -> current end

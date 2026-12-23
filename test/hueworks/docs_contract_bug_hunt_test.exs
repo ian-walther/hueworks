@@ -76,10 +76,12 @@ defmodule Hueworks.DocsContractBugHuntTest do
       # Control: the flag was read.
       assert disabled[:hueworks][:runtime_io_disabled] == true
 
-      # config/runtime.exs:17-19 clears the host list for this mode ...
-      assert disabled[:mdns_lite][:hosts] == [],
-             "an I/O-disabled instance is still configured to answer mDNS for " <>
-               inspect(disabled[:mdns_lite][:hosts])
+      assert disabled[:mdns_lite][:skip_udp]
+      refute disabled[:mdns_lite][:dns_bridge_enabled]
+      System.put_env("HOMEKIT_MDNS_HOST", "my-house")
+      overridden = Config.Reader.read!(runtime_exs, env: :dev)
+      assert overridden[:mdns_lite][:hosts] == ["hueworks-offline"]
+      assert overridden[:mdns_lite][:skip_udp]
     end
   end
 

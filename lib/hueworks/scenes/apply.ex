@@ -24,6 +24,10 @@ defmodule Hueworks.Scenes.Apply do
   end
 
   def activate_scene(%Scene{} = scene, opts) when is_list(opts) do
+    ActiveScenes.with_area(scene.area_id, fn -> activate_locked(scene, opts) end)
+  end
+
+  def activate_locked(%Scene{} = scene, opts) do
     now = Keyword.get(opts, :now, DateTime.utc_now())
     operation = Operation.scene_activation(scene, opts)
 
@@ -127,7 +131,7 @@ defmodule Hueworks.Scenes.Apply do
 
     txn = Intent.build_transaction(scene, intent_opts)
 
-    result =
+    {:ok, %{plan_diff: plan_diff, updated: updated}} =
       Apply.commit_and_enqueue(txn, scene.area_id,
         force_apply: force_apply,
         enqueue_mode: enqueue_mode,
@@ -136,36 +140,19 @@ defmodule Hueworks.Scenes.Apply do
         group_candidate_light_ids: Keyword.get(opts, :group_candidate_light_ids)
       )
 
-    case result do
-      {:ok, %{plan_diff: plan_diff, updated: updated}} ->
-        log_trace(trace, "apply_scene_diff", diff_size: map_size(plan_diff))
-
-        {:ok, plan_diff, updated}
-
-      _ ->
-        result
-    end
+    log_trace(trace, "apply_scene_diff", diff_size: map_size(plan_diff))
+    {:ok, plan_diff, updated}
   end
 
   def apply_active_scene(%Scene{} = scene, active_scene, opts \\ []) when is_list(opts) do
-    power_overrides =
-      active_scene
-      |> ActiveScenes.power_overrides()
-      |> Map.merge(Keyword.get(opts, :power_overrides, %{}))
+    result =
+      apply_scene(
+        scene,
+        Keyword.put(opts, :power_overrides, ActiveScenes.power_overrides(active_scene))
+      )
 
-    apply_opts =
-      opts
-      |> Keyword.put(:power_overrides, power_overrides)
-      |> Keyword.put_new(:enqueue_mode, :replace_targets)
-
-    case apply_scene(scene, apply_opts) do
-      {:ok, _diff, _updated} = ok ->
-        _ = ActiveScenes.mark_applied(active_scene)
-        ok
-
-      other ->
-        other
-    end
+    ActiveScenes.mark_applied(active_scene)
+    result
   end
 
   defp log_trace(trace, event, kv) when is_map(trace) and is_list(kv) do

@@ -64,7 +64,8 @@ defmodule Hueworks.RuntimeIOTest do
     Application.put_env(:hueworks, :control_state_bootstrap_modules, [__MODULE__.BootstrapProbe])
     Application.put_env(:hueworks, :runtime_io_test_pid, self())
 
-    assert :ok = Hueworks.Control.State.bootstrap()
+    assert :ok = Hueworks.Control.State.refresh()
+    assert :sys.get_state(Hueworks.Control.State).bootstrap_pid == nil
     refute_receive :bootstrap_ran, 30
   end
 

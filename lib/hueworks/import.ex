@@ -6,46 +6,41 @@ defmodule Hueworks.Import do
   import Ecto.Query, only: [from: 2]
 
   alias Hueworks.Bridges
-  alias Hueworks.DomainEvents
-  alias Hueworks.Import.{Materialize, Normalize}
+  alias Hueworks.Import.{Materialize, Normalize, ReviewPlan}
   alias Hueworks.Repo
   alias Hueworks.Schemas.{Area, Bridge, BridgeImport}
   alias Hueworks.Util
 
   def apply_review(%Bridge{} = bridge, %BridgeImport{} = bridge_import, normalized, plan) do
-    if Repo.in_transaction?() do
-      {:error, :nested_import_transaction}
-    else
-      commit_review(bridge, bridge_import, normalized, plan)
+    result =
+      Materialize.commit(bridge.id, fn ->
+        apply_review!(bridge, bridge_import, normalized, plan)
+      end)
+
+    with {:ok, review} <- result do
+      Bridges.prune_imports_for_bridge(bridge.id)
+      {:ok, review}
     end
   end
 
-  defp commit_review(bridge, bridge_import, normalized, plan) do
-    result =
-      Repo.transaction(fn ->
-        with :ok <- validate_area_targets(plan),
-             {:ok, reviewed} <- update_review_blob(bridge_import, plan),
-             :ok <- Materialize.materialize(bridge, normalized, plan),
-             {:ok, applied} <- mark_applied(reviewed),
-             {:ok, updated_bridge} <- mark_bridge_complete(bridge) do
-          %{
-            bridge_import: applied,
-            bridge: updated_bridge,
-            summary: Bridges.import_summary(updated_bridge, plan)
-          }
-        else
-          {:error, reason} -> Repo.rollback(reason)
-        end
-      end)
+  defp apply_review!(bridge, bridge_import, normalized, plan) do
+    review = Materialize.prepare(bridge, normalized, plan)
+    plan = review.plan
 
-    case result do
-      {:ok, %{bridge_import: applied} = applied_review} ->
-        DomainEvents.bridge_import_applied(applied.bridge_id)
-        Bridges.prune_imports_for_bridge(applied.bridge_id)
-        {:ok, applied_review}
+    with :ok <- validate_area_targets(plan),
+         {:ok, reviewed} <- update_review_blob(bridge_import, plan),
+         removals = Materialize.write_prepared!(bridge, normalized, review),
+         {:ok, applied} <- mark_applied(reviewed),
+         {:ok, updated_bridge} <- mark_bridge_complete(bridge) do
+      review = %{
+        bridge_import: applied,
+        bridge: updated_bridge,
+        summary: Bridges.import_summary(updated_bridge, plan)
+      }
 
-      {:error, reason} ->
-        {:error, reason}
+      {{:ok, review}, removals}
+    else
+      {:error, reason} -> Repo.rollback(reason)
     end
   end
 
@@ -81,7 +76,7 @@ defmodule Hueworks.Import do
       {source_id, %{} = entry} ->
         area_id = entry |> Normalize.fetch(:target_area_id) |> Util.parse_optional_integer()
 
-        if is_integer(area_id) and Normalize.fetch(entry, :selected) != false,
+        if is_integer(area_id) and ReviewPlan.selected_entry?(entry),
           do: [{area_id, type, Normalize.normalize_source_id(source_id)}],
           else: []
 

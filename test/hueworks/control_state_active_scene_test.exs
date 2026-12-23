@@ -92,18 +92,29 @@ defmodule Hueworks.ControlStateActiveSceneTest do
     assert scene_id == scene.id
   end
 
+  defp activate_for_light(area, light) do
+    scene = insert_scene(area)
+
+    {:ok, state} =
+      Scenes.create_manual_light_state("Desk", %{"brightness" => "45", "temperature" => "3000"})
+
+    {:ok, _} =
+      Scenes.replace_scene_components(scene, [
+        %{name: "Desk", light_ids: [light.id], light_state_id: state.id}
+      ])
+
+    {:ok, _, _} = Scenes.activate_scene(scene.id)
+    scene
+  end
+
   test "manual scene reapply keeps the active scene row after later physical updates land" do
     area = insert_area()
     bridge = insert_bridge()
     light = insert_light(area, bridge, %{supports_temp: true})
-    scene = insert_scene(area)
+    scene = activate_for_light(area, light)
 
-    {:ok, _} = ActiveScenes.set_active(scene)
-
-    assert {:ok, _diff, _updated} =
-             Scenes.recompute_active_scene_lights(area.id, [light.id], power_override: :off)
-
-    _ = DesiredState.put(:light, light.id, %{power: :off})
+    assert {:ok, _} = Hueworks.Lights.ManualControl.apply_power_action([light.id], :off)
+    assert %{power: :off} = DesiredState.get(:light, light.id)
     _ = State.put(:light, light.id, %{power: :on, brightness: 50, kelvin: 3000})
 
     assert %ActiveScene{scene_id: scene_id} = Repo.get_by(ActiveScene, area_id: area.id)
@@ -114,20 +125,21 @@ defmodule Hueworks.ControlStateActiveSceneTest do
     area = insert_area()
     bridge = insert_bridge()
     light = insert_light(area, bridge)
-    scene = insert_scene(area)
+    activate_for_light(area, light)
+    before = DesiredState.get(:light, light.id)
+    assert %{power: :on} = before
 
-    {:ok, _} = ActiveScenes.set_active(scene)
-    _ = DesiredState.put(:light, light.id, %{power: :on})
-
-    persist_fun = fn _area_id, _power_overrides -> {:error, :forced_persist_failure} end
+    persist_fun = fn _active_scene, _power_overrides -> {:error, :forced_persist_failure} end
 
     assert {:error, :forced_persist_failure} =
-             Scenes.recompute_active_scene_lights(area.id, [light.id],
-               power_override: :off,
-               power_override_persist_fun: persist_fun
-             )
+             ActiveScenes.with_current(area.id, fn current ->
+               Scenes.Active.recompute_lights(current, [light.id],
+                 power_override: :off,
+                 power_override_persist_fun: persist_fun
+               )
+             end)
 
-    assert DesiredState.get(:light, light.id) == %{power: :on}
+    assert DesiredState.get(:light, light.id) == before
     assert ActiveScenes.get_for_area(area.id).power_overrides == %{}
   end
 end

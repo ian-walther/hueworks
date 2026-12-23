@@ -10,33 +10,9 @@ defmodule Hueworks.Picos.Actions do
   alias Hueworks.Picos.Targets
   alias Hueworks.Repo
   alias Hueworks.Scenes
-  alias Hueworks.Schemas.PicoButton.ActionConfig, as: StoredActionConfig
+  alias Hueworks.Schemas.PicoButton.ActionConfig
   alias Hueworks.Schemas.{PicoButton, PicoDevice}
   alias Phoenix.PubSub
-
-  defmodule ActionConfig do
-    @moduledoc false
-
-    @enforce_keys [:target_kind]
-    defstruct [:target_kind, target_id: nil, target_ids: [], light_ids: [], area_id: nil]
-
-    def from_map(config) when is_map(config) do
-      stored = StoredActionConfig.load(config)
-
-      %__MODULE__{
-        target_kind: normalize_target_kind(stored.target_kind),
-        target_id: StoredActionConfig.target_id(stored),
-        target_ids: StoredActionConfig.target_ids(stored),
-        light_ids: Targets.normalize_integer_ids(stored.light_ids),
-        area_id: stored.area_id
-      }
-    end
-
-    def from_map(_config), do: %__MODULE__{target_kind: :none}
-
-    defp normalize_target_kind(kind) when kind in [:scene, :control_groups], do: kind
-    defp normalize_target_kind(_kind), do: :none
-  end
 
   def handle_button_press(bridge_id, button_source_id, topic)
       when is_integer(bridge_id) and is_binary(button_source_id) and is_binary(topic) do
@@ -103,62 +79,42 @@ defmodule Hueworks.Picos.Actions do
          pico_device: device,
          action_config: config
        })
-       when action_type in ["turn_on", "turn_off"] do
-    light_ids =
-      config
-      |> ActionConfig.from_map()
-      |> action_light_ids(device)
+       when action_type in ["turn_on", "turn_off", "toggle_any_on"] do
+    light_ids = action_light_ids(config, device)
 
-    action = if action_type == "turn_on", do: :on, else: :off
+    action =
+      case action_type do
+        "turn_on" ->
+          :on
+
+        "turn_off" ->
+          :off
+
+        "toggle_any_on" ->
+          if Enum.any?(light_ids, &ManualControl.already_on?/1), do: :off, else: :on
+      end
 
     Logger.info(
       "[pico-trace] execute_button_action area_id=#{device.area_id} action=#{inspect(action)} light_ids=#{inspect(light_ids)}"
     )
 
-    _ = ManualControl.apply_power_action(device.area_id, light_ids, action)
-    :handled
-  end
-
-  defp execute_button_action(%PicoButton{
-         action_type: "toggle_any_on",
-         pico_device: device,
-         action_config: config
-       }) do
-    light_ids =
-      config
-      |> ActionConfig.from_map()
-      |> action_light_ids(device)
-
-    any_on? = Enum.any?(light_ids, &ManualControl.already_on?/1)
-
-    action = if(any_on?, do: :off, else: :on)
-
-    Logger.info(
-      "[pico-trace] execute_button_action area_id=#{device.area_id} action=#{inspect(action)} light_ids=#{inspect(light_ids)} any_on?=#{any_on?}"
-    )
-
-    _ = ManualControl.apply_power_action(device.area_id, light_ids, action)
+    _ = ManualControl.apply_power_action(light_ids, action)
     :handled
   end
 
   defp execute_button_action(%PicoButton{
          action_type: "activate_scene",
          pico_device: device,
-         action_config: config
-       }) do
-    case ActionConfig.from_map(config) do
-      %ActionConfig{target_kind: :scene, target_id: scene_id} when is_integer(scene_id) ->
-        Logger.info(
-          "[pico-trace] execute_button_action area_id=#{device.area_id} action=:activate_scene scene_id=#{scene_id}"
-        )
+         action_config: %ActionConfig{target_kind: :scene, scene_id: scene_id}
+       })
+       when is_integer(scene_id) do
+    Logger.info(
+      "[pico-trace] execute_button_action area_id=#{device.area_id} action=:activate_scene scene_id=#{scene_id}"
+    )
 
-        case Scenes.activate_scene(scene_id) do
-          {:ok, _diff, _updated} -> :handled
-          _ -> :ignored
-        end
-
-      _ ->
-        :ignored
+    case Scenes.activate_scene(scene_id) do
+      {:ok, _diff, _updated} -> :handled
+      _ -> :ignored
     end
   end
 
@@ -179,16 +135,21 @@ defmodule Hueworks.Picos.Actions do
        when is_list(target_ids) do
     selected_group_ids = MapSet.new(target_ids)
 
-    device
-    |> Picos.control_groups()
-    |> Enum.filter(&MapSet.member?(selected_group_ids, Map.get(&1, "id")))
-    |> Enum.flat_map(&Targets.control_group_light_ids(device.area_id, &1))
-    |> Enum.uniq()
+    groups =
+      device
+      |> Picos.control_groups()
+      |> Enum.filter(&MapSet.member?(selected_group_ids, &1["id"]))
+
+    Targets.expand_area_targets(
+      device.area_id,
+      Enum.flat_map(groups, & &1["group_ids"]),
+      Enum.flat_map(groups, & &1["light_ids"])
+    )
   end
 
   # Legacy five-button preset lights, used only when no current target is stored, held to
   # the lights that still exist in the Pico's Area, as control-group targets are.
-  defp action_light_ids(%ActionConfig{target_kind: :none, light_ids: light_ids}, device)
+  defp action_light_ids(%ActionConfig{target_kind: nil, light_ids: light_ids}, device)
        when light_ids != [] do
     Targets.expand_area_targets(device.area_id, [], light_ids)
   end

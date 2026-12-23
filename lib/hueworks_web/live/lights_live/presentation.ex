@@ -9,6 +9,10 @@ defmodule HueworksWeb.LightsLive.Presentation do
     |> Map.get(key, fallback)
   end
 
+  def adjustable?(entity) do
+    entity.supports_brightness or entity.supports_temp or entity.supports_color
+  end
+
   # A light's level controls are locked when its own Area's active scene covers it; a group's
   # when every member that has an Area is covered (`ManualControl.scene_owned_ids/2`, which
   # the pages hold as `manual_lock`).

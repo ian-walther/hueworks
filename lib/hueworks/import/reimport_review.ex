@@ -5,6 +5,7 @@ defmodule Hueworks.Import.ReimportReview do
     EntityAttrs,
     EntityMatch,
     GroupCompleteness,
+    GroupRequirements,
     Normalize,
     NormalizeJson,
     ReviewPlan
@@ -28,6 +29,9 @@ defmodule Hueworks.Import.ReimportReview do
     incoming_lights = normalized_entries(normalized_import, :lights)
     incoming_groups = normalized_entries(normalized_import, :groups)
     statuses = reimport.statuses
+    duplicates = for {id, :duplicate} <- statuses.lights, do: id
+    requirements = GroupRequirements.resolve(normalized_import, plan, :reimport, duplicates)
+    plan = requirements.plan
 
     light_items =
       build_items(
@@ -38,7 +42,7 @@ defmodule Hueworks.Import.ReimportReview do
         Normalize.fetch(statuses, :lights) || %{},
         {plan, Normalize.fetch(reimport, :plan)},
         normalized_import,
-        current_lights
+        requirements
       )
 
     group_items =
@@ -50,7 +54,7 @@ defmodule Hueworks.Import.ReimportReview do
         Normalize.fetch(statuses, :groups) || %{},
         {plan, Normalize.fetch(reimport, :plan)},
         normalized_import,
-        current_lights
+        requirements
       )
 
     items = light_items ++ group_items
@@ -97,7 +101,7 @@ defmodule Hueworks.Import.ReimportReview do
       existing: existing,
       new: new,
       summary: summary,
-      transaction: transaction_summary(items, plan, summary)
+      transaction: transaction_summary(items, summary)
     }
   end
 
@@ -113,7 +117,7 @@ defmodule Hueworks.Import.ReimportReview do
          statuses,
          {plan, reimport_plan},
          normalized_import,
-         light_rows
+         requirements
        ) do
     incoming_by_source = Map.new(incoming, &{Normalize.entity_source_id(&1), &1})
     bridge_areas = bridge_area_names(normalized_import)
@@ -144,10 +148,12 @@ defmodule Hueworks.Import.ReimportReview do
           status == :ambiguous_identity and is_map(current_entry) and
             old_row_key?(reimport_plan, type, source_id),
         membership_warning: nil,
+        required_by:
+          if(type == :light, do: Map.get(requirements.required_by, source_id, []), else: []),
         dependencies: []
       }
 
-      maybe_add_membership(item, normalized_import, light_rows, plan)
+      maybe_add_membership(item, requirements)
     end)
   end
 
@@ -200,94 +206,34 @@ defmodule Hueworks.Import.ReimportReview do
     end)
   end
 
-  # A bridge-side member is resolved when it is one of the bridge's light rows (hidden
-  # duplicates included) or a light the plan selects for import. A source ID the plan does
-  # not list as a light, such as a nested group, stays unresolved.
-  defp maybe_add_membership(
-         %{type: :group, status: :existing} = item,
-         normalized,
-         light_rows,
-         plan
-       ) do
-    memberships =
-      normalized
-      |> Normalize.fetch(:memberships)
-      |> Kernel.||(%{})
-      |> Normalize.fetch(:group_lights)
-      |> Kernel.||([])
+  defp maybe_add_membership(%{type: :group, source_id: id} = item, requirements) do
+    case {requirements.unavailable[id], requirements.members[id]} do
+      {[_ | _] = missing, _} ->
+        %{item | membership_warning: %{unresolved_source_ids: missing}}
 
-    upstream_members =
-      memberships
-      |> Enum.filter(&(source_id_for(&1, :group_source_id) == item.source_id))
-      |> Enum.map(&source_id_for(&1, :light_source_id))
-      |> Enum.filter(&is_binary/1)
-      |> Enum.uniq()
+      {nil, members} when is_list(members) and item.status == :existing ->
+        current = item.current.lights |> Enum.map(& &1.source_id) |> Enum.sort()
+        incoming = Enum.sort(members)
 
-    explicit_empty? = upstream_members == [] and upstream_members_empty?(item.incoming)
-
-    if upstream_members != [] or explicit_empty? do
-      unresolved =
-        Enum.reject(upstream_members, fn member_source_id ->
-          Enum.any?(light_rows, &(&1.source_id == member_source_id)) or
-            plan_selects_light?(plan, member_source_id)
-        end)
-
-      current_members =
-        item.current
-        |> Map.get(:lights, [])
-        |> Enum.map(& &1.source_id)
-        |> Enum.sort()
-
-      incoming_members = Enum.sort(upstream_members)
-
-      cond do
-        unresolved != [] ->
-          %{item | membership_warning: %{unresolved_source_ids: unresolved}}
-
-        current_members != incoming_members ->
+        if current == incoming do
+          item
+        else
           change = %{
             field: :membership,
             label: "Group membership",
-            current: current_members,
-            bridge: incoming_members
+            current: current,
+            bridge: incoming
           }
 
           %{item | changes: item.changes ++ [change]}
+        end
 
-        true ->
-          item
-      end
-    else
-      item
+      _ ->
+        item
     end
   end
 
-  defp maybe_add_membership(item, _normalized, _light_rows, _plan), do: item
-
-  defp plan_selects_light?(plan, source_id) do
-    plan
-    |> Normalize.fetch(:lights)
-    |> Normalize.normalize_map()
-    |> Normalize.fetch(source_id)
-    |> case do
-      true -> true
-      %{} = entry -> Map.get(entry, "selected", true) != false
-      _ -> false
-    end
-  end
-
-  defp upstream_members_empty?(nil), do: false
-
-  defp upstream_members_empty?(entry) do
-    entry
-    |> Normalize.fetch(:metadata)
-    |> Kernel.||(%{})
-    |> Normalize.fetch(:members)
-    |> case do
-      [] -> true
-      _ -> false
-    end
-  end
+  defp maybe_add_membership(item, _requirements), do: item
 
   defp group_by_area(items, field) do
     items
@@ -298,11 +244,10 @@ defmodule Hueworks.Import.ReimportReview do
     |> Enum.sort_by(fn %{area: area} -> if area == "Unassigned", do: "~~~", else: area end)
   end
 
-  defp transaction_summary(items, plan, summary) do
+  defp transaction_summary(items, summary) do
     import_count =
       Enum.count(items, fn item ->
-        item.status in [:new, :duplicate] and
-          ReviewPlan.selected?(plan, plural(item.type), item.source_id)
+        item.status in [:new, :duplicate] and is_nil(item.membership_warning) and item.selected?
       end)
 
     disable_count = Enum.count(items, &(&1.status == :missing and &1.resolution == "disable"))
@@ -361,18 +306,14 @@ defmodule Hueworks.Import.ReimportReview do
 
   defp count_grouped(groups), do: Enum.sum(Enum.map(groups, &length(&1.items)))
 
-  # `unresolved_members` is derived by GroupCompleteness after memberships are written, so
-  # the incoming attrs never carry it; it is not a bridge change.
-  defp review_value(%{} = metadata, :metadata), do: Map.delete(metadata, GroupCompleteness.key())
+  # Local availability flags are not bridge facts.
+  defp review_value(%{} = metadata, :metadata), do: GroupCompleteness.bridge_metadata(metadata)
   defp review_value(value, _field), do: value
 
   defp comparable_value(value) when is_map(value), do: NormalizeJson.to_map(value)
   defp comparable_value(value), do: value
 
   defp normalized_entries(normalized, key), do: Normalize.fetch(normalized, key) || []
-
-  defp source_id_for(entry, key),
-    do: entry |> Normalize.fetch(key) |> Normalize.normalize_source_id()
 
   defp plural(:light), do: :lights
   defp plural(:group), do: :groups

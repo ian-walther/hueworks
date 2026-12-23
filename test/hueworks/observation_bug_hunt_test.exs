@@ -292,7 +292,10 @@ defmodule Hueworks.ObservationBugHuntTest do
       })
     end
 
-    state = %{bridge: bridge, lights: %{live.source_id => live.id}}
+    state =
+      bridge.id
+      |> Hueworks.Control.Indexes.observation_indexes(:caseta)
+      |> Map.put(:bridge, bridge)
 
     # Control: a lit zone is stored at its level.
     assert {:noreply, ^state} = CasetaConnection.handle_frame(report.(75), state)
@@ -442,6 +445,7 @@ defmodule Hueworks.ObservationBugHuntTest do
       ha_state(bridge, %{
         lights: %{bright.source_id => bright, dim.source_id => dim},
         groups: %{group.source_id => group},
+        groups_by_light: %{bright.id => [group.source_id], dim.id => [group.source_id]},
         group_members: %{group.source_id => [bright.id, dim.id]}
       })
 
@@ -541,7 +545,7 @@ defmodule Hueworks.ObservationBugHuntTest do
 
     {:ok, started} = HueConnection.init({bridge, [http_get: fn _, _, _ -> {:error, :unused} end]})
     assert_received :connect
-    assert started.lights_by_id == %{}
+    assert started.lights == %{}
 
     ref = make_ref()
     started = %{started | ref: ref, async_response: %HTTPoison.AsyncResponse{id: ref}}
@@ -617,6 +621,7 @@ defmodule Hueworks.ObservationBugHuntTest do
         lights: %{},
         groups: %{},
         group_members: %{},
+        groups_by_light: %{},
         last_refresh_at: System.monotonic_time(:millisecond)
       },
       attrs
@@ -731,10 +736,10 @@ defmodule Hueworks.ObservationBugHuntTest do
 
     assert :ok = Bootstrap.Hue.run(bridge, http_get: get)
 
-    # Controls: where the two agree, and where the reply has no "state" at all, the
-    # group's power is what "action" says.
-    assert %{power: :on, brightness: 100} = State.get(:group, agreeing.id)
-    assert %{power: :on, brightness: 100} = State.get(:group, no_state.id)
+    assert State.get(:group, agreeing.id) == %{power: :on}
+    # No "state" and no member reports: the last command is not a reading.
+    assert is_nil(State.get(:group, no_state.id))
+    assert is_nil(State.group_report(no_state.id))
 
     # The room was switched off as a group and one lamp was switched on afterwards.
     stored = State.get(:group, lamp_on_since.id)

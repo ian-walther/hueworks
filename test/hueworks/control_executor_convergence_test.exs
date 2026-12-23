@@ -71,7 +71,7 @@ defmodule Hueworks.Control.ExecutorConvergenceTest do
              Executor.enqueue(
                [%{type: :light, id: light.id, bridge_id: bridge.id, desired: %{power: :on}}],
                server: :executor_convergence_retry,
-               mode: :replace
+               mode: :replace_targets
              )
 
     Executor.tick(:executor_convergence_retry, force: true)
@@ -129,7 +129,7 @@ defmodule Hueworks.Control.ExecutorConvergenceTest do
              Executor.enqueue(
                [%{type: :light, id: light.id, bridge_id: bridge.id, desired: %{power: :on}}],
                server: :executor_convergence_ok,
-               mode: :replace
+               mode: :replace_targets
              )
 
     Executor.tick(:executor_convergence_ok, force: true)
@@ -194,7 +194,7 @@ defmodule Hueworks.Control.ExecutorConvergenceTest do
                  }
                ],
                server: :executor_transition_settlement,
-               mode: :replace
+               mode: :replace_targets
              )
 
     Executor.tick(:executor_transition_settlement, force: true)
@@ -236,7 +236,7 @@ defmodule Hueworks.Control.ExecutorConvergenceTest do
              Executor.enqueue(
                [%{type: :light, id: light.id, bridge_id: bridge.id, desired: %{power: :on}}],
                server: :executor_receipt_settlement,
-               mode: :replace
+               mode: :replace_targets
              )
 
     Executor.tick(:executor_receipt_settlement, force: true)
@@ -289,7 +289,7 @@ defmodule Hueworks.Control.ExecutorConvergenceTest do
                  }
                ],
                server: :executor_unsupported_transition,
-               mode: :replace
+               mode: :replace_targets
              )
 
     Executor.tick(:executor_unsupported_transition, force: true)
@@ -442,7 +442,7 @@ defmodule Hueworks.Control.ExecutorConvergenceTest do
                  }
                ],
                server: :executor_partial_group_settlement,
-               mode: :replace
+               mode: :replace_targets
              )
 
     Executor.tick(:executor_partial_group_settlement, force: true)
@@ -461,7 +461,7 @@ defmodule Hueworks.Control.ExecutorConvergenceTest do
                  }
                ],
                server: :executor_partial_group_settlement,
-               mode: :replace
+               mode: :replace_targets
              )
 
     Executor.tick(:executor_partial_group_settlement, force: true)
@@ -563,7 +563,7 @@ defmodule Hueworks.Control.ExecutorConvergenceTest do
     assert :ok ==
              Executor.enqueue([initial_action],
                server: :executor_presence_scope_recovery,
-               mode: :replace
+               mode: :replace_targets
              )
 
     Executor.tick(:executor_presence_scope_recovery, force: true)
@@ -587,7 +587,7 @@ defmodule Hueworks.Control.ExecutorConvergenceTest do
              Executor.enqueue(
                [%{type: :light, id: light.id, bridge_id: bridge.id, desired: %{power: :on}}],
                server: server,
-               mode: :replace
+               mode: :replace_targets
              )
   end
 
@@ -656,7 +656,7 @@ defmodule Hueworks.Control.ExecutorConvergenceTest do
                  }
                ],
                server: server,
-               mode: :replace
+               mode: :replace_targets
              )
 
     Executor.tick(server, force: true)

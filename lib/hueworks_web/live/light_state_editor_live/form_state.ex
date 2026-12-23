@@ -109,15 +109,6 @@ defmodule HueworksWeb.LightStateEditorLive.FormState do
     |> Map.get(normalize_config_key(key), "")
   end
 
-  def circadian_time_value(config, key) do
-    config
-    |> circadian_field_value(key)
-    |> case do
-      nil -> ""
-      value -> value
-    end
-  end
-
   def circadian_brightness_mode(config) do
     case circadian_field_value(config, :brightness_mode) do
       "" -> "tanh"

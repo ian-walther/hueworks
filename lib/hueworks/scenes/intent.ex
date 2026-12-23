@@ -16,14 +16,12 @@ defmodule Hueworks.Scenes.Intent do
     @enforce_keys [
       :now,
       :target_light_ids,
-      :circadian_only,
       :power_overrides,
       :preserve_power_latches
     ]
     defstruct [
       :now,
       :target_light_ids,
-      :circadian_only,
       :power_overrides,
       :preserve_power_latches
     ]
@@ -37,7 +35,6 @@ defmodule Hueworks.Scenes.Intent do
       %__MODULE__{
         now: Keyword.get(opts, :now, DateTime.utc_now()),
         target_light_ids: target_light_ids,
-        circadian_only: Keyword.get(opts, :circadian_only, false),
         power_overrides: Keyword.get(opts, :power_overrides, %{}),
         preserve_power_latches: Keyword.get(opts, :preserve_power_latches, true)
       }
@@ -72,7 +69,6 @@ defmodule Hueworks.Scenes.Intent do
     %BuildOptions{
       now: now,
       target_light_ids: target_light_ids,
-      circadian_only: circadian_only,
       power_overrides: power_overrides,
       preserve_power_latches: preserve_power_latches
     } = BuildOptions.from_opts(opts)
@@ -80,36 +76,32 @@ defmodule Hueworks.Scenes.Intent do
     txn = DesiredState.begin(scene.id)
 
     Enum.reduce(scene.scene_components, txn, fn component, acc ->
-      if skip_component?(component, circadian_only) do
-        acc
-      else
-        {desired, targets} = desired_from_light_state(component.light_state, now)
-        default_power_by_light = component_default_power_map(component)
-        presence_by_light = component_presence_map(component)
-        component_lights = target_component_lights(component.lights, target_light_ids)
+      {desired, targets} = desired_from_light_state(component.light_state, now)
+      default_power_by_light = component_default_power_map(component)
+      presence_by_light = component_presence_map(component)
+      component_lights = target_component_lights(component.lights, target_light_ids)
 
-        Enum.reduce(component_lights, acc, fn light, txn ->
-          current_desired = DesiredState.get(:light, light.id) || %{}
-          power_override = Map.get(power_overrides, light.id)
-          power_policy = Map.get(default_power_by_light, light.id, :default_on)
+      Enum.reduce(component_lights, acc, fn light, txn ->
+        current_desired = DesiredState.get(:light, light.id) || %{}
+        power_override = Map.get(power_overrides, light.id)
+        power_policy = Map.get(default_power_by_light, light.id, :default_on)
 
-          light_desired =
-            desired
-            |> maybe_apply_default_power(
-              component.light_state,
-              power_policy,
-              Map.get(presence_by_light, light.id)
-            )
-            |> maybe_preserve_manual_power_latch(
-              current_desired,
-              preserve_power_latches and is_nil(power_override) and
-                PowerPolicy.preserves_manual_latch?(power_policy)
-            )
-            |> maybe_apply_power_override(power_override, power_policy)
+        light_desired =
+          desired
+          |> maybe_apply_default_power(
+            component.light_state,
+            power_policy,
+            Map.get(presence_by_light, light.id)
+          )
+          |> maybe_preserve_manual_power_latch(
+            current_desired,
+            preserve_power_latches and is_nil(power_override) and
+              PowerPolicy.preserves_manual_latch?(power_policy)
+          )
+          |> maybe_apply_power_override(power_override, power_policy)
 
-          apply_light_desired(txn, light.id, light_desired, targets)
-        end)
-      end
+        apply_light_desired(txn, light.id, light_desired, targets)
+      end)
     end)
   end
 
@@ -217,10 +209,6 @@ defmodule Hueworks.Scenes.Intent do
       put_attr(attrs, key, value)
     end
   end
-
-  defp skip_component?(%{light_state: %LightState{type: :circadian}}, true), do: false
-  defp skip_component?(%{light_state: %LightState{}}, true), do: true
-  defp skip_component?(_component, false), do: false
 
   defp target_component_lights(lights, target_light_ids)
        when is_struct(target_light_ids, MapSet) do

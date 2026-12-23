@@ -7,12 +7,23 @@ manual reimport. After commit it emits `{:bridge_import_applied, bridge_id}` on
 the domain-events topic. A failed or rolled-back review emits no refresh event.
 Calling this workflow inside another transaction returns
 `{:error, :nested_import_transaction}` rather than publishing before that caller
-has committed. Lower-level materialization helpers are not runtime entry points.
+has committed. The standalone materialization path owns its own transaction
+and uses the same post-commit boundary.
+
+After commit, removed exports are cleared before the import event is sent.
+Home Assistant refreshes discovery for the affected bridge. HomeKit checks
+the exposed graph and keeps existing sessions when the graph is unchanged.
 
 `Hueworks.Control.ImportRefresh` handles the event independently of the importing
 LiveView. Navigating away does not cancel refresh, and an unavailable bridge does
 not make a committed import fail. `BridgeRefresh` reloads the bridge from the
 database, refreshes its connection indexes, then reads physical observations.
+
+An HA group can include lights controlled through other bridges. Member
+readings come from those native lights, not their hidden HA copies. Catalog
+changes invalidate the observation indexes of the affected bridge and the
+bridges sharing its groups, using both the old and new memberships. This
+only happens on commit. Unrelated snapshots remain valid.
 
 Calibration edits are not imports. They invalidate the affected bridge's local
 observation index before sending any changed colors. HA and Z2M decoders check
@@ -45,6 +56,14 @@ their results only if no newer observation has arrived for that entity. The
 compare-and-write is serialized in the State server and does not depend on wall
 clock precision. Superseded snapshots publish nothing and do not overwrite live
 stream updates. Empty/unrecognized payloads do not count as physical observations.
+A direct group reading has its own version, independent of the members.
+A live bulb event cannot discard a pending direct group reading. Conversely,
+a live group event supersedes the snapshot's group report but does not
+prevent accepted bulbs from filling gaps. Recalculate each affected group
+once from current members, giving direct readings precedence field by field.
+For Hue v1, `state.any_on` reports group power;
+`action` remembers a command and does not supply observed power, level or
+color. A later live group event can supply any of those fields.
 
 ## Scheduling And Recovery
 

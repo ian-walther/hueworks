@@ -43,7 +43,10 @@ defmodule Hueworks.Import.ReviewPlan do
       updated =
         current
         |> selection_map()
-        |> Map.put("target_area_id", blank_to_nil(target_area_id))
+        |> Map.put(
+          "target_area_id",
+          if(target_area_id == "", do: "unassigned", else: target_area_id)
+        )
 
       Map.put(plan, key, Map.put(map, source_id, updated))
     else
@@ -56,15 +59,6 @@ defmodule Hueworks.Import.ReviewPlan do
     mappings = Normalize.fetch(plan, :external_space_mappings) || %{}
     current = Normalize.fetch(mappings, key) || %{}
     Map.put(plan, :external_space_mappings, Map.put(mappings, key, Map.merge(current, attrs)))
-  end
-
-  def space_mapping_action(plan, key) do
-    plan
-    |> Normalize.fetch(:external_space_mappings)
-    |> Kernel.||(%{})
-    |> Normalize.fetch(key)
-    |> Normalize.fetch(:action)
-    |> Kernel.||("skip")
   end
 
   def space_mapping_target(plan, key) do
@@ -101,16 +95,19 @@ defmodule Hueworks.Import.ReviewPlan do
     source_id = Normalize.normalize_source_id(source_id)
     map = Normalize.fetch(plan, key) || %{}
 
-    if is_binary(source_id) do
-      case Map.get(map, source_id, true) do
-        false -> false
-        %{} = entry -> Map.get(entry, "selected", true)
-        _ -> true
-      end
-    else
-      false
+    is_binary(source_id) and selected_entry?(Map.get(map, source_id, true))
+  end
+
+  # Initial review uses checkboxes; reimport also records a resolution.
+  # Apply and preview must read both representations the same way.
+  def selected_entry?(entry) when is_map(entry) do
+    case Normalize.resolution_of(entry) do
+      nil -> Normalize.fetch(entry, :selected) != false
+      resolution -> resolution_selected?(resolution)
     end
   end
+
+  def selected_entry?(entry), do: entry == true
 
   def entity_target_area(plan, key, source_id) do
     source_id = Normalize.normalize_source_id(source_id)
@@ -475,11 +472,15 @@ defmodule Hueworks.Import.ReviewPlan do
   defp merge_selection_value(_current, selected), do: selected
 
   defp selection_map(map) when is_map(map), do: map
-  defp selection_map(_value), do: %{"selected" => true}
+  defp selection_map(value), do: %{"selected" => value != false}
 
   defp resolution_selected?(resolution),
-    do: resolution in ["import", "import_real", "import_hidden_duplicate", "same_entity"]
-
-  defp blank_to_nil(""), do: nil
-  defp blank_to_nil(value), do: value
+    do:
+      resolution in [
+        "import",
+        "import_hidden",
+        "import_real",
+        "import_hidden_duplicate",
+        "same_entity"
+      ]
 end

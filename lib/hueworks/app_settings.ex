@@ -59,31 +59,6 @@ defmodule Hueworks.AppSettings do
     Map.take(app_setting, @location_fields ++ Timing.window_fields())
   end
 
-  def global_map do
-    app_setting = get_global()
-
-    %{
-      latitude: app_setting.latitude,
-      longitude: app_setting.longitude,
-      timezone: app_setting.timezone,
-      default_transition_ms: app_setting.default_transition_ms || default_transition_ms(),
-      scale_transition_by_brightness:
-        transition_scaling_value(app_setting.scale_transition_by_brightness),
-      ha_export_enabled: app_setting.ha_export_enabled == true,
-      ha_export_scenes_enabled: app_setting.ha_export_scenes_enabled == true,
-      ha_export_area_selects_enabled: app_setting.ha_export_area_selects_enabled == true,
-      ha_export_lights_enabled: app_setting.ha_export_lights_enabled == true,
-      ha_export_mqtt_host: app_setting.ha_export_mqtt_host,
-      ha_export_mqtt_port: app_setting.ha_export_mqtt_port || 1883,
-      ha_export_mqtt_username: app_setting.ha_export_mqtt_username,
-      ha_export_mqtt_password: app_setting.ha_export_mqtt_password,
-      ha_export_discovery_prefix: app_setting.ha_export_discovery_prefix || "homeassistant",
-      homekit_scenes_enabled: app_setting.homekit_scenes_enabled == true,
-      homekit_bridge_name: app_setting.homekit_bridge_name || HomeKitConfig.default_bridge_name(),
-      api_enabled: api_enabled?(app_setting)
-    }
-  end
-
   def api_enabled? do
     get_global()
     |> api_enabled?()
@@ -264,9 +239,6 @@ defmodule Hueworks.AppSettings do
        do: true
 
   defp api_enabled?(_app_setting), do: false
-
-  defp transition_scaling_value(value) when is_boolean(value), do: value
-  defp transition_scaling_value(_value), do: default_scale_transition_by_brightness?()
 
   defp generate_api_token do
     32

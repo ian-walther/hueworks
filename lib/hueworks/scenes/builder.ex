@@ -6,15 +6,25 @@ defmodule Hueworks.Scenes.Builder do
   def build(area_lights, groups, components) do
     filtered_lights = filter_canonical_lights(area_lights)
     filtered_groups = filter_canonical_groups(groups)
-    selectable_lights = selectable_lights(filtered_lights)
     area_light_ids = scene_relevant_light_ids(filtered_lights, filtered_groups)
     normalized_groups = normalize_group_light_ids(filtered_groups, area_light_ids)
 
     assigned_ids =
       assigned_light_ids(components) |> MapSet.intersection(MapSet.new(area_light_ids))
 
-    available_lights = available_lights(selectable_lights, assigned_ids)
     available_groups = available_groups(normalized_groups, assigned_ids)
+    # Once a sibling is assigned the group shortcut disappears. Its remaining
+    # members must still be assignable, even with individual controls hidden.
+    shortcuts = available_groups |> Enum.flat_map(& &1.light_ids) |> MapSet.new()
+
+    available_lights =
+      filtered_lights
+      |> Enum.filter(fn light ->
+        Map.get(light, :enabled) != false or
+          (light.id in area_light_ids and not MapSet.member?(shortcuts, light.id))
+      end)
+      |> available_lights(assigned_ids)
+
     duplicate_ids = duplicate_light_ids(components, area_light_ids)
 
     %{
@@ -40,8 +50,7 @@ defmodule Hueworks.Scenes.Builder do
 
     components
     |> Enum.flat_map(&Map.get(&1, :light_ids, []))
-    |> Enum.filter(&is_integer/1)
-    |> Enum.filter(&MapSet.member?(area_light_ids, &1))
+    |> Enum.filter(&(is_integer(&1) and MapSet.member?(area_light_ids, &1)))
     |> Enum.frequencies()
     |> Enum.filter(fn {_id, count} -> count > 1 end)
     |> Enum.map(fn {id, _count} -> id end)
@@ -76,12 +85,6 @@ defmodule Hueworks.Scenes.Builder do
     |> Enum.uniq()
   end
 
-  defp light_ids(lights) do
-    lights
-    |> Enum.map(&Map.get(&1, :id))
-    |> Enum.filter(&is_integer/1)
-  end
-
   defp unassigned_light_ids(area_light_ids, assigned_ids) do
     area_light_ids
     |> Enum.reject(&MapSet.member?(assigned_ids, &1))
@@ -110,24 +113,16 @@ defmodule Hueworks.Scenes.Builder do
     end)
   end
 
-  defp selectable_lights(lights) do
-    Enum.reject(lights, &(Map.get(&1, :enabled) == false))
-  end
-
   defp scene_relevant_light_ids(lights, groups) do
-    all_area_light_ids = light_ids(lights)
-    enabled_light_ids = lights |> selectable_lights() |> light_ids() |> MapSet.new()
+    group_light_ids = groups |> Enum.flat_map(&Map.get(&1, :light_ids, [])) |> MapSet.new()
 
-    group_light_ids =
-      groups
-      |> Enum.flat_map(&group_area_light_ids(&1, all_area_light_ids))
-      |> MapSet.new()
-
-    lights
-    |> Enum.map(&Map.get(&1, :id))
-    |> Enum.filter(&is_integer/1)
-    |> Enum.filter(fn id ->
-      MapSet.member?(enabled_light_ids, id) or MapSet.member?(group_light_ids, id)
-    end)
+    for %{id: id} = light <- lights,
+        is_integer(id),
+        Map.get(
+          light,
+          :in_use?,
+          Map.get(light, :enabled) != false or MapSet.member?(group_light_ids, id)
+        ),
+        do: id
   end
 end

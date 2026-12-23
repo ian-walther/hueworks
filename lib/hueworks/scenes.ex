@@ -90,7 +90,8 @@ defmodule Hueworks.Scenes do
   @doc """
   Creates a scene together with its components in one transaction. Answers
   `{:error, %Ecto.Changeset{}}` for a refused scene row, or a `replace_scene_components/2`
-  reason for refused components; either way nothing is saved.
+  reason for refused components, or `{:error, :coverage_changed}` when the catalog
+  requires additional lights. Nothing is saved on error.
   """
   @spec create_scene_with_components(map(), list(map())) :: scene_result()
   def create_scene_with_components(attrs, components),
@@ -110,7 +111,7 @@ defmodule Hueworks.Scenes do
   end
 
   @spec refresh_active_scene(integer()) :: scene_apply_result()
-  def refresh_active_scene(scene_id), do: Active.refresh_scene(scene_id)
+  def refresh_active_scene(scene_id, opts \\ []), do: Active.refresh_scene(scene_id, opts)
 
   def active_scene_rehydrate_needed?(scene_id), do: Active.rehydrate_needed?(scene_id)
 
@@ -130,43 +131,27 @@ defmodule Hueworks.Scenes do
         {:error, :not_found}
 
       %Scene{} = scene ->
-        case ActiveScenes.get_for_area(scene.area_id) do
-          %{scene_id: ^scene_id} ->
-            :ok = ActiveScenes.clear_for_area(scene.area_id)
-            {:ok, :deactivated, scene}
-
-          current_active ->
-            trace = activation_trace(scene, current_active, trace_source)
-
-            case activate_scene(scene_id, trace: trace) do
-              {:ok, diff, updated} -> {:ok, :activated, scene, diff, updated}
-              {:error, reason} -> {:error, reason}
-            end
-        end
+        ActiveScenes.with_current(scene.area_id, &toggle_locked(scene, &1, trace_source))
     end
   end
 
   def toggle_activation(_scene_id, _trace_source), do: {:error, :invalid_args}
 
+  defp toggle_locked(%Scene{id: id} = scene, %{scene_id: id}, _trace_source) do
+    :ok = ActiveScenes.clear_locked(scene.area_id)
+    {:ok, :deactivated, scene}
+  end
+
+  defp toggle_locked(scene, current_active, trace_source) do
+    trace = activation_trace(scene, current_active, trace_source)
+
+    with {:ok, diff, updated} <- SceneApply.activate_locked(scene, trace: trace) do
+      {:ok, :activated, scene, diff, updated}
+    end
+  end
+
   @spec apply_scene(struct(), keyword()) :: scene_apply_result()
   defdelegate apply_scene(scene, opts \\ []), to: SceneApply
-
-  @spec apply_active_scene(struct(), map(), keyword()) :: scene_apply_result()
-  defdelegate apply_active_scene(scene, active_scene, opts \\ []), to: SceneApply
-
-  @spec recompute_active_scene_lights(integer(), list(integer()), keyword()) ::
-          scene_apply_result()
-  def recompute_active_scene_lights(area_id, light_ids, opts \\ [])
-
-  def recompute_active_scene_lights(area_id, light_ids, opts),
-    do: Active.recompute_lights(area_id, light_ids, opts)
-
-  @spec recompute_active_circadian_lights(integer(), list(integer()), keyword()) ::
-          scene_apply_result()
-  def recompute_active_circadian_lights(area_id, light_ids, opts \\ [])
-
-  def recompute_active_circadian_lights(area_id, light_ids, opts),
-    do: Active.recompute_circadian_lights(area_id, light_ids, opts)
 
   @spec replace_scene_components(struct(), list(map())) :: :ok | {:error, term()}
   def replace_scene_components(%Scene{} = scene, components) when is_list(components) do

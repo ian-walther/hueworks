@@ -2,6 +2,30 @@ defmodule Hueworks.Import.EntityAttrs do
   @moduledoc false
 
   alias Hueworks.Import.{Identifiers, Normalize, NormalizeJson, Source}
+  alias Hueworks.Schemas.{Group, Light}
+
+  # Only creation sets placement, visibility and link identity. A hidden
+  # group member is a real light with an Area; a duplicate is only a link.
+  def new_light(bridge, light, area_id, canonical_id, entry) do
+    attrs =
+      bridge
+      |> light_attrs(light)
+      |> Map.put(:area_id, area_id)
+      |> Map.put(:enabled, Normalize.resolution_of(entry) != "import_hidden")
+      |> link(canonical_id, :canonical_light_id)
+
+    Light.changeset(%Light{}, attrs)
+  end
+
+  def new_group(bridge, group, area_id, canonical_id) do
+    attrs =
+      bridge
+      |> group_attrs(group)
+      |> Map.put(:area_id, area_id)
+      |> link(canonical_id, :canonical_group_id)
+
+    Group.changeset(%Group{}, attrs)
+  end
 
   def light_attrs(bridge, light) do
     capabilities = Normalize.fetch(light, :capabilities) || %{}
@@ -41,23 +65,15 @@ defmodule Hueworks.Import.EntityAttrs do
     }
   end
 
-  def hidden_duplicate_overlay(attrs, canonical_id, :light) do
-    Map.merge(attrs, %{
-      area_id: nil,
-      enabled: false,
-      ha_export_mode: :none,
-      homekit_export_mode: :none,
-      canonical_light_id: canonical_id
-    })
-  end
+  defp link(attrs, nil, _key), do: attrs
 
-  def hidden_duplicate_overlay(attrs, canonical_id, :group) do
+  defp link(attrs, canonical_id, key) do
     Map.merge(attrs, %{
+      key => canonical_id,
       area_id: nil,
       enabled: false,
       ha_export_mode: :none,
-      homekit_export_mode: :none,
-      canonical_group_id: canonical_id
+      homekit_export_mode: :none
     })
   end
 

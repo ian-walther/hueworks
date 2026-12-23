@@ -7,11 +7,11 @@ defmodule Hueworks.HomeAssistant.Export.Entities do
   alias Hueworks.HomeAssistant.Export.Messages
   alias Hueworks.HomeAssistant.Export.Messages.AreaSceneOption
   alias Hueworks.Repo
-  alias Hueworks.Schemas.{Group, GroupLight, Light, PresenceInput, Area, Scene}
+  alias Hueworks.Schemas.{Group, Light, PresenceInput, Area, Scene}
 
   defdelegate fetch_entity(kind, id), to: ControlTargets
 
-  defdelegate control_target(kind, id), to: ControlTargets
+  defdelegate control_target(entity), to: ControlTargets
 
   @doc """
   Whether a light or group row is published to Home Assistant: not a linked duplicate,
@@ -102,9 +102,10 @@ defmodule Hueworks.HomeAssistant.Export.Entities do
 
   def scene_for_area_option(_area_id, _option_label), do: nil
 
-  def list_exportable_lights do
+  def list_exportable_lights(filters \\ []) do
     Repo.all(
       from(l in Light,
+        where: ^filters,
         where: is_nil(l.canonical_light_id) and l.enabled == true and l.ha_export_mode != :none,
         order_by: [asc: l.name]
       )
@@ -112,52 +113,15 @@ defmodule Hueworks.HomeAssistant.Export.Entities do
     |> Repo.preload([:area, :extended_warm_profile])
   end
 
-  def list_exportable_groups do
+  def list_exportable_groups(filters) do
     Repo.all(
       from(g in Group,
+        where: ^filters,
         where: is_nil(g.canonical_group_id) and g.enabled == true and g.ha_export_mode != :none,
         order_by: [asc: g.name]
       )
     )
-    |> Repo.preload([:area, :lights, :extended_warm_profile])
-  end
-
-  def list_exportable_lights_for_area(area_id) when is_integer(area_id) do
-    Repo.all(
-      from(l in Light,
-        where:
-          l.area_id == ^area_id and is_nil(l.canonical_light_id) and l.enabled == true and
-            l.ha_export_mode != :none,
-        order_by: [asc: l.name]
-      )
-    )
     |> Repo.preload([:area, :extended_warm_profile])
-  end
-
-  def list_exportable_groups_for_area(area_id) when is_integer(area_id) do
-    Repo.all(
-      from(g in Group,
-        where:
-          g.area_id == ^area_id and is_nil(g.canonical_group_id) and g.enabled == true and
-            g.ha_export_mode != :none,
-        order_by: [asc: g.name]
-      )
-    )
-    |> Repo.preload([:area, :lights, :extended_warm_profile])
-  end
-
-  def list_exportable_groups_for_light(light_id) when is_integer(light_id) do
-    Repo.all(
-      from(g in Group,
-        join: gl in GroupLight,
-        on: gl.group_id == g.id,
-        where:
-          gl.light_id == ^light_id and is_nil(g.canonical_group_id) and g.enabled == true and
-            g.ha_export_mode != :none,
-        order_by: [asc: g.name]
-      )
-    )
-    |> Repo.preload([:area, :lights, :extended_warm_profile])
   end
 
   @doc """

@@ -2,14 +2,12 @@ defmodule Hueworks.HomeAssistant.Export.Sync do
   @moduledoc false
 
   alias Hueworks.HomeAssistant.Export.Entities
-  alias Hueworks.HomeAssistant.Export.Config
   alias Hueworks.HomeAssistant.Export.Messages
   alias Hueworks.HomeAssistant.Export.Sync.Entities, as: EntitySync
   alias Hueworks.HomeAssistant.Export.Sync.PresenceInputs, as: PresenceInputSync
   alias Hueworks.HomeAssistant.Export.Sync.Areas, as: AreaSync
   alias Hueworks.HomeAssistant.Export.Sync.Scenes, as: SceneSync
   alias Hueworks.HomeAssistant.Export.Sync.Settings, as: SettingSync
-  alias Hueworks.Schemas.Scene
 
   @doc """
   Deletes any retained message on every scene, Area selector, Presence Input, light, and
@@ -40,7 +38,7 @@ defmodule Hueworks.HomeAssistant.Export.Sync do
     :ok = SceneSync.publish_all(publish_fun, config)
     :ok = AreaSync.publish_all_selects(publish_fun, config)
     :ok = PresenceInputSync.publish_all(publish_fun, config)
-    :ok = EntitySync.publish_all(publish_fun, config)
+    :ok = EntitySync.publish_matching(publish_fun, config, [])
 
     :ok
   end
@@ -50,43 +48,23 @@ defmodule Hueworks.HomeAssistant.Export.Sync do
     :ok = SceneSync.publish_area(publish_fun, area_id, config)
     :ok = AreaSync.publish_select(publish_fun, area_id, config)
     :ok = PresenceInputSync.publish_area(publish_fun, area_id, config)
-    :ok = EntitySync.publish_area(publish_fun, area_id, config)
+    :ok = EntitySync.publish_matching(publish_fun, config, area_id: area_id)
 
     :ok
+  end
+
+  def publish_bridge_entities(publish_fun, bridge_id, config) do
+    EntitySync.publish_matching(publish_fun, config, bridge_id: bridge_id)
   end
 
   def publish_scene(publish_fun, scene_id, config)
       when is_function(publish_fun, 3) and is_integer(scene_id) do
-    case SceneSync.publish_one(publish_fun, scene_id, config) do
-      {:ok, %Scene{} = scene} ->
-        if Config.area_selects_enabled?(config) do
-          :ok = AreaSync.publish_select(publish_fun, scene.area_id, config)
-        end
-
-      :ok ->
-        :ok
-    end
-
-    :ok
+    SceneSync.publish_one(publish_fun, scene_id, config)
   end
 
   def unpublish_scene(publish_fun, scene_id, config)
       when is_function(publish_fun, 3) and is_integer(scene_id) do
-    if Config.export_enabled?(config) do
-      area_id =
-        case Entities.exportable_scene(scene_id) do
-          %Scene{} = scene -> scene.area_id
-          nil -> nil
-        end
-
-      :ok = SceneSync.unpublish_one(publish_fun, scene_id, config)
-
-      if is_integer(area_id) and Config.area_selects_enabled?(config) do
-        :ok = AreaSync.publish_select(publish_fun, area_id, config)
-      end
-    end
-
-    :ok
+    SceneSync.unpublish_one(publish_fun, scene_id, config)
   end
 
   def publish_area_select(publish_fun, area_id, config)
@@ -104,11 +82,6 @@ defmodule Hueworks.HomeAssistant.Export.Sync do
     EntitySync.publish_exported(publish_fun, kind, id, config)
   end
 
-  def publish_groups_for_light(publish_fun, light_id, config)
-      when is_function(publish_fun, 3) and is_integer(light_id) do
-    EntitySync.publish_groups_for_light(publish_fun, light_id, config)
-  end
-
   def publish_settings(publish_fun, session, config) when is_function(publish_fun, 3) do
     SettingSync.publish_all(publish_fun, session, config)
   end
@@ -124,11 +97,6 @@ defmodule Hueworks.HomeAssistant.Export.Sync do
   def publish_presence_input(publish_fun, input_id, config)
       when is_function(publish_fun, 3) and is_integer(input_id) do
     PresenceInputSync.publish_one(publish_fun, input_id, config)
-  end
-
-  def publish_presence_inputs_for_area(publish_fun, area_id, config)
-      when is_function(publish_fun, 3) and is_integer(area_id) do
-    PresenceInputSync.publish_area(publish_fun, area_id, config)
   end
 
   def unpublish_entity(publish_fun, kind, id, config)

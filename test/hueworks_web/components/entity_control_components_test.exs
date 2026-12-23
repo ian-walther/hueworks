@@ -8,6 +8,7 @@ defmodule HueworksWeb.EntityControlComponentsTest do
   test "inline controls preserve the slider hook and id contract" do
     target = %{
       id: 42,
+      supports_brightness: true,
       supports_temp: true,
       supports_color: true,
       min_kelvin: 2000,
@@ -35,7 +36,7 @@ defmodule HueworksWeb.EntityControlComponentsTest do
   end
 
   test "modal controls use the control page id contract and hide unsupported controls" do
-    target = %{id: 7, supports_temp: false, supports_color: false}
+    target = %{id: 7, supports_brightness: true, supports_temp: false, supports_color: false}
 
     html =
       render_component(&EntityControlComponents.controls/1,

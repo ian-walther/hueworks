@@ -75,12 +75,12 @@ defmodule Hueworks.DisabledGroupMembersBugHuntTest do
       assert {:ok, _diff, _updated} = Scenes.activate_scene(ctx.scene.id)
       ids = [ctx.left.id, ctx.right.id]
 
-      assert {:ok, %{power: :off}} = ManualControl.apply_power_action(ctx.area.id, ids, :off)
+      assert {:ok, %{power: :off}} = ManualControl.apply_power_action(ids, :off)
       assert %{power: :off} = DesiredState.get(:light, ctx.left.id)
       assert %{power: :off} = DesiredState.get(:light, ctx.right.id)
 
       assert {:ok, %{power: :on, brightness: 50}} =
-               ManualControl.apply_power_action(ctx.area.id, ids, :on)
+               ManualControl.apply_power_action(ids, :on)
 
       assert %{power: :on, brightness: 50} = DesiredState.get(:light, ctx.left.id)
       assert %{power: :on, brightness: 50} = DesiredState.get(:light, ctx.right.id)
@@ -110,7 +110,7 @@ defmodule Hueworks.DisabledGroupMembersBugHuntTest do
     test "a level sent to the group under the active scene is refused", ctx do
       {:ok, _active} = ActiveScenes.set_active(ctx.scene)
 
-      assert ManualControl.apply_updates(ctx.area.id, [ctx.left.id, ctx.right.id], %{
+      assert ManualControl.apply_updates([ctx.left.id, ctx.right.id], %{
                brightness: 42
              }) == {:error, :scene_active_manual_adjustment_not_allowed}
 
@@ -120,7 +120,7 @@ defmodule Hueworks.DisabledGroupMembersBugHuntTest do
     test "with no scene active the group is commanded as before", ctx do
       ids = [ctx.left.id, ctx.right.id]
 
-      assert {:ok, _attrs} = ManualControl.apply_power_action(ctx.area.id, ids, :on)
+      assert {:ok, _attrs} = ManualControl.apply_power_action(ids, :on)
       assert %{power: :on} = DesiredState.get(:light, ctx.left.id)
       assert %{power: :on} = DesiredState.get(:light, ctx.right.id)
     end

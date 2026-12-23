@@ -4,7 +4,6 @@ defmodule Hueworks.HomeAssistant.Export.Sync.Scenes do
   alias Hueworks.HomeAssistant.Export.Entities
   alias Hueworks.HomeAssistant.Export.Publisher
   alias Hueworks.HomeAssistant.Export.Config
-  alias Hueworks.Schemas.Scene
 
   def publish_all(publish_fun, config) when is_function(publish_fun, 3) do
     if Config.export_enabled?(config) and Config.scenes_enabled?(config) do
@@ -31,21 +30,13 @@ defmodule Hueworks.HomeAssistant.Export.Sync.Scenes do
 
   def publish_one(publish_fun, scene_id, config)
       when is_function(publish_fun, 3) and is_integer(scene_id) do
-    if Config.export_enabled?(config) do
-      case Entities.exportable_scene(scene_id) do
-        %Scene{} = scene ->
-          if Config.scenes_enabled?(config) do
-            :ok = Publisher.publish_scene_payloads(publish_fun, scene, config)
-          end
-
-          {:ok, scene}
-
-        nil ->
-          :ok
+    if Config.export_enabled?(config) and Config.scenes_enabled?(config) do
+      if scene = Entities.exportable_scene(scene_id) do
+        :ok = Publisher.publish_scene_payloads(publish_fun, scene, config)
       end
-    else
-      :ok
     end
+
+    :ok
   end
 
   def unpublish_one(publish_fun, scene_id, config)

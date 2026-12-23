@@ -446,7 +446,7 @@ defmodule Hueworks.Import.NormalizeMaterializeBugHuntTest do
 
   import Hueworks.Import.NormalizeBugHuntFixtures
 
-  alias Hueworks.Control.{DesiredState, Planner, State}
+  alias Hueworks.Control.{DesiredState, DispatchTarget, Planner, State}
   alias Hueworks.Import.{Materialize, Normalize, NormalizeFromDb, ReimportPlan}
   alias Hueworks.Schemas.{Area, Group, GroupLight, Light}
 
@@ -562,7 +562,7 @@ defmodule Hueworks.Import.NormalizeMaterializeBugHuntTest do
     assert Enum.map(actions, &{&1.type, &1.id}) == [{:light, hall_lamp.id}]
   end
 
-  test "reimport keeps a Zigbee2MQTT group's membership when the bridge group references a device that is not an imported light" do
+  test "Zigbee2MQTT reimport includes required bulbs and retires unusable membership" do
     lamp_a = "0x00124b0000000a01"
     lamp_b = "0x00124b0000000a02"
     other = "0x00124b0000000a03"
@@ -581,16 +581,67 @@ defmodule Hueworks.Import.NormalizeMaterializeBugHuntTest do
       assert :ok = Materialize.materialize(bridge, normalized, reimport.plan)
     end
 
-    # Control: the bridge group now holds lamp_a and a bulb HueWorks has not imported.
-    # planning/import-resync.md: an unimported member keeps the current membership.
     reimport_with_defaults.(z2m_raw(bulbs ++ [z2m_bulb("lamp_c", other)], [lamp_a, other]))
-    assert group_member_source_ids(bridge, "living_room") == ["lamp_a", "lamp_b"]
+    assert group_member_source_ids(bridge, "living_room") == ["lamp_a", "lamp_c"]
+    refute Repo.get_by!(Light, bridge_id: bridge.id, source_id: "lamp_c").enabled
 
     # Same change, but the device that replaced lamp_b in the Zigbee group is a smart plug.
     # Zigbee2MQTT switches it with every command published to zigbee2mqtt/living_room/set.
     reimport_with_defaults.(z2m_raw(bulbs ++ [z2m_plug("lamp_plug", other)], [lamp_a, other]))
-    assert group_member_source_ids(bridge, "living_room") == ["lamp_a", "lamp_b"]
+    assert group_member_source_ids(bridge, "living_room") == []
   end
+
+  for change <- [:replaced, :missing, :disabled] do
+    test "a #{change} Z2M group cannot stand in for its former members" do
+      [a, b, c] = addresses = ~w(0x00124b0000000a01 0x00124b0000000a02 0x00124b0000000a03)
+      bulbs = Enum.zip_with(~w(a b c), addresses, &z2m_bulb/2)
+      bridge = insert_import_bridge(:z2m, "mqtt.test", %{})
+      original = Normalize.normalize(bridge, z2m_raw(bulbs, [a, b]))
+      assert :ok = Materialize.materialize(bridge, blob_shaped(original))
+      area = Repo.insert!(%Area{name: "Living room"})
+      group = Repo.get_by!(Group, bridge_id: bridge.id, source_id: "living_room")
+      group |> Ecto.Changeset.change(area_id: area.id, display_name: "Lamps") |> Repo.update!()
+      Repo.update_all(from(l in Light, where: l.bridge_id == ^bridge.id), set: [area_id: area.id])
+
+      [left, right, other] =
+        Repo.all(from(l in Light, where: l.bridge_id == ^bridge.id, order_by: l.source_id))
+
+      DesiredState.put(:light, other.id, %{power: :off})
+
+      diff =
+        for light <- [left, right], into: %{} do
+          State.put(:light, light.id, %{power: :off})
+          DesiredState.put(:light, light.id, %{power: :on})
+          {{:light, light.id}, %{power: :on}}
+        end
+
+      assert [%{type: :group} = queued] = Planner.plan_area(area.id, diff)
+      changed = changed_group(unquote(change), z2m_raw(bulbs, [b, c]))
+      incoming = Normalize.normalize(bridge, changed) |> blob_shaped()
+      review = ReimportPlan.build(incoming, NormalizeFromDb.normalize(bridge), [area])
+      plan = group_choice(unquote(change), review.plan)
+      assert :ok = Materialize.materialize(bridge, incoming, plan)
+      assert :replan = DispatchTarget.prepare(queued)
+      assert [%{type: :light}, %{type: :light}] = Planner.plan_area(area.id, diff)
+      assert Hueworks.Groups.member_light_ids(group.id) == []
+      assert Repo.reload!(group).display_name == "Lamps"
+
+      # A positive match restores the optimization, even for a hidden control.
+      restored = ReimportPlan.build(original, NormalizeFromDb.normalize(bridge), [area])
+      assert :ok = Materialize.materialize(bridge, blob_shaped(original), restored.plan)
+      assert [%{type: :group, id: id}] = Planner.plan_area(area.id, diff)
+      assert id == group.id
+      assert Repo.reload!(group).enabled == (unquote(change) != :disabled)
+    end
+  end
+
+  defp changed_group(:replaced, raw), do: put_in(raw, [:groups, Access.at(0), "id"], 22)
+  defp changed_group(_, raw), do: %{raw | groups: []}
+
+  defp group_choice(:disabled, plan),
+    do: Hueworks.Import.ReviewPlan.put_entity_resolution(plan, :groups, "living_room", "disable")
+
+  defp group_choice(_, plan), do: plan
 
   test "a Home Assistant light whose registry unique_id is a JSON number can be imported" do
     inventory = fn unique_id ->

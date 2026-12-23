@@ -133,6 +133,15 @@ defmodule Hueworks.SceneBuilderTest do
     assert state.unassigned_light_ids == [1, 2, 3]
   end
 
+  test "a hidden new bulb is assignable when its group is already partly in the scene" do
+    lights = for id <- 1..3, do: %{id: id, enabled: false}
+    groups = [%{id: 10, light_ids: [1, 2, 3], enabled: true}]
+    state = Builder.build(lights, groups, [%{light_ids: [1, 2]}])
+    assert state.unassigned_light_ids == [3]
+    assert state.available_groups == []
+    assert Enum.map(state.available_lights, & &1.id) == [3]
+  end
+
   test "valid? requires all area lights assigned exactly once" do
     state = Builder.build(area_lights(), groups(), [%{light_ids: [1, 2, 3]}])
     assert state.valid?

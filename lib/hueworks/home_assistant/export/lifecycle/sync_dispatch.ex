@@ -14,6 +14,14 @@ defmodule Hueworks.HomeAssistant.Export.Lifecycle.SyncDispatch do
     state
   end
 
+  def handle_cast({:refresh_bridge, bridge_id}, %ServerState{} = state, publish_fun) do
+    if Connection.alive?(state.connection_pid) do
+      :ok = Sync.publish_bridge_entities(publish_fun, bridge_id, state.config)
+    end
+
+    state
+  end
+
   def handle_cast({:refresh_area, area_id}, %ServerState{} = state, publish_fun)
       when is_function(publish_fun, 3) do
     :ok = Sync.publish_area_entities(publish_fun, area_id, state.config)
@@ -41,16 +49,6 @@ defmodule Hueworks.HomeAssistant.Export.Lifecycle.SyncDispatch do
   def handle_cast({:refresh_presence_input, input_id}, %ServerState{} = state, publish_fun)
       when is_function(publish_fun, 3) do
     :ok = Sync.publish_presence_input(publish_fun, input_id, state.config)
-    state
-  end
-
-  def handle_cast(
-        {:refresh_presence_inputs_for_area, area_id},
-        %ServerState{} = state,
-        publish_fun
-      )
-      when is_function(publish_fun, 3) do
-    :ok = Sync.publish_presence_inputs_for_area(publish_fun, area_id, state.config)
     state
   end
 
@@ -139,10 +137,6 @@ defmodule Hueworks.HomeAssistant.Export.Lifecycle.SyncDispatch do
          Connection.alive?(state.connection_pid) do
       # A report publishes an exported entity and never tombstones one that is not.
       :ok = Sync.publish_entity_state(publish_fun, kind, id, state.config)
-
-      if kind == :light do
-        :ok = Sync.publish_groups_for_light(publish_fun, id, state.config)
-      end
 
       state
     else

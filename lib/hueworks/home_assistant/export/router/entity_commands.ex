@@ -30,30 +30,28 @@ defmodule Hueworks.HomeAssistant.Export.Router.EntityCommands do
 
   def handle_switch_command(_kind, _id, _payload, _config, _publish_fun), do: :ok
 
-  def handle_light_command(kind, id, payload, config, publish_fun)
+  def handle_light_command(kind, id, payload, publish_fun)
       when kind in [:light, :group] and is_integer(id) and is_function(publish_fun, 3) do
     with entity when not is_nil(entity) <- exported_entity(kind, id, :light),
          {:ok, decoded} <- Commands.decode_json_payload(payload),
-         {area_id, light_ids} when light_ids != [] <- Entities.control_target(kind, id),
+         [_ | _] = light_ids <- Entities.control_target(entity),
          {:ok, action} <- Commands.normalize_light_command(decoded, entity) do
-      dispatch_light_action(action, kind, entity, area_id, light_ids, config, publish_fun)
+      dispatch_light_action(action, kind, entity, light_ids, publish_fun)
     else
       _ -> :ok
     end
   end
 
-  def handle_light_command(_kind, _id, _payload, _config, _publish_fun), do: :ok
+  def handle_light_command(_kind, _id, _payload, _publish_fun), do: :ok
 
   defp dispatch_light_action(
          {:power, power},
          kind,
          entity,
-         area_id,
          light_ids,
-         _config,
          publish_fun
        ) do
-    case ManualControl.apply_power_action(area_id, light_ids, power) do
+    case ManualControl.apply_power_action(light_ids, power) do
       {:ok, _diff} ->
         publish_optimistic_power_state(kind, entity, light_ids, power, publish_fun)
         :ok
@@ -67,12 +65,10 @@ defmodule Hueworks.HomeAssistant.Export.Router.EntityCommands do
          {:set_state, attrs},
          kind,
          entity,
-         area_id,
          light_ids,
-         _config,
          publish_fun
        ) do
-    case ManualControl.apply_updates(area_id, light_ids, attrs) do
+    case ManualControl.apply_updates(light_ids, attrs) do
       {:ok, _diff} ->
         publish_optimistic_light_state(kind, entity, light_ids, publish_fun)
         :ok
@@ -85,8 +81,8 @@ defmodule Hueworks.HomeAssistant.Export.Router.EntityCommands do
   defp apply_power_command(kind, id, power, _config, publish_fun)
        when kind in [:light, :group] and power in [:on, :off] do
     with entity when not is_nil(entity) <- exported_entity(kind, id, :switch),
-         {area_id, light_ids} when light_ids != [] <- Entities.control_target(kind, id) do
-      case ManualControl.apply_power_action(area_id, light_ids, power) do
+         [_ | _] = light_ids <- Entities.control_target(entity) do
+      case ManualControl.apply_power_action(light_ids, power) do
         {:ok, _diff} ->
           publish_optimistic_power_state(kind, entity, light_ids, power, publish_fun)
           :ok
@@ -142,7 +138,7 @@ defmodule Hueworks.HomeAssistant.Export.Router.EntityCommands do
     if desired_power(light_ids) == power do
       kind
       |> Commands.optimistic_power_state(entity, power)
-      |> then(&Publisher.publish_optimistic_entity_state(publish_fun, kind, entity, &1))
+      |> then(&Publisher.publish_entity_state(publish_fun, kind, entity, &1))
     end
   end
 
@@ -162,7 +158,7 @@ defmodule Hueworks.HomeAssistant.Export.Router.EntityCommands do
     state = ManualControl.committed_state(light_ids)
 
     if Map.get(state, :power) == :on do
-      Publisher.publish_optimistic_entity_state(publish_fun, kind, entity, state)
+      Publisher.publish_entity_state(publish_fun, kind, entity, state)
     end
   end
 end

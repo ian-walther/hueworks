@@ -11,26 +11,15 @@ defmodule Hueworks.Import.ReimportApply do
     GroupCompleteness,
     Identifiers,
     Normalize,
+    ReviewPlan,
     SpaceMappings
   }
 
-  alias Hueworks.HomeAssistant.Export, as: HomeAssistantExport
-  alias Hueworks.HomeKit
   alias Hueworks.Repo
   alias Hueworks.Schemas.{Group, GroupLight, Light, SceneComponentLight}
 
-  def apply(bridge, normalized, plan) do
-    case Repo.transaction(fn -> apply!(bridge, normalized, plan) end) do
-      {:ok, side_effects} ->
-        run_post_commit_effects(side_effects)
-        :ok
-
-      {:error, reason} ->
-        {:error, reason}
-    end
-  end
-
-  defp apply!(bridge, normalized, plan) do
+  def apply!(bridge, normalized, review) do
+    plan = review.plan
     areas = Normalize.fetch(normalized, :areas) || []
 
     lights =
@@ -45,7 +34,6 @@ defmodule Hueworks.Import.ReimportApply do
       |> Kernel.||([])
       |> Duplicates.reject_hueworks_exported()
 
-    memberships = Normalize.fetch(normalized, :memberships) || %{}
     plan_areas = Normalize.fetch(plan, :areas) || %{}
     plan_lights = Normalize.fetch(plan, :lights) || %{}
     plan_groups = Normalize.fetch(plan, :groups) || %{}
@@ -53,7 +41,17 @@ defmodule Hueworks.Import.ReimportApply do
     existing_lights = list_bridge_lights(bridge.id)
     existing_groups = list_bridge_groups(bridge.id)
 
-    duplicate_light_targets = Duplicates.light_targets(lights)
+    duplicate_light_targets = review.duplicate_targets
+
+    # Existing groups keep their settings, but no longer expand to a stale
+    # set of lights. A new unusable group does not enter the catalog at all.
+    groups =
+      Enum.reject(groups, fn group ->
+        id = Normalize.entity_source_id(group)
+
+        Map.has_key?(review.unavailable, id) and
+          is_nil(EntityMatch.match_existing(existing_groups, group, :group))
+      end)
 
     needed_area_source_ids =
       needed_area_source_ids(
@@ -65,7 +63,10 @@ defmodule Hueworks.Import.ReimportApply do
         plan_groups
       )
 
-    area_map = upsert_needed_areas(areas, plan_areas, needed_area_source_ids)
+    area_map =
+      areas
+      |> Enum.filter(&MapSet.member?(needed_area_source_ids, Normalize.entity_source_id(&1)))
+      |> Areas.upsert_all(plan_areas)
 
     {:ok, mapped_space_ids} =
       SpaceMappings.sync_and_apply(bridge, normalized, plan, area_map)
@@ -92,14 +93,12 @@ defmodule Hueworks.Import.ReimportApply do
         light_result
       )
 
-    refresh_group_lights(
-      groups,
-      memberships,
+    GroupCompleteness.replace_memberships(
+      review,
+      group_result,
       light_result.source_id_to_db_id,
-      group_result.source_id_to_db_id
+      existing_groups
     )
-
-    GroupCompleteness.record(Map.values(group_result.source_id_to_db_id))
 
     delete_missing_hidden_duplicates(
       bridge,
@@ -151,21 +150,6 @@ defmodule Hueworks.Import.ReimportApply do
     |> MapSet.new()
   end
 
-  defp upsert_needed_areas(areas, plan_areas, needed_area_source_ids) do
-    Enum.reduce(areas, %{}, fn area, acc ->
-      source_id = Normalize.entity_source_id(area)
-
-      if is_binary(source_id) and MapSet.member?(needed_area_source_ids, source_id) do
-        case Areas.upsert(area, Normalize.fetch(plan_areas, source_id) || %{}) do
-          nil -> acc
-          area_id -> Map.put(acc, source_id, area_id)
-        end
-      else
-        acc
-      end
-    end)
-  end
-
   defp apply_lights(
          bridge,
          lights,
@@ -177,114 +161,50 @@ defmodule Hueworks.Import.ReimportApply do
        ) do
     initial = %{
       source_id_to_db_id: %{},
-      source_id_to_canonical_db_id: %{},
-      seen_existing_ids: MapSet.new()
+      source_id_to_canonical_db_id: %{}
     }
 
     same_entity_allowed = EntityMatch.same_entity_allowed(existing_lights, lights, :light)
 
-    Enum.reduce(lights, initial, fn light, acc ->
-      source_id = Normalize.entity_source_id(light)
-
-      cond do
-        not is_binary(source_id) ->
-          acc
-
-        not selected?(plan_lights, source_id) ->
-          acc
-
-        true ->
-          case match_for_apply(
-                 existing_lights,
-                 light,
-                 :light,
-                 plan_lights,
-                 same_entity_allowed
-               ) do
+    for light <- lights,
+        source_id = Normalize.entity_source_id(light),
+        selected?(plan_lights, source_id),
+        reduce: initial do
+      acc ->
+        record =
+          case match_for_apply(existing_lights, light, :light, plan_lights, same_entity_allowed) do
             :ambiguous ->
-              acc
-
-            nil ->
-              {record, canonical_id, hidden_duplicate?} =
-                case Map.get(duplicate_targets, source_id) do
-                  target_id when is_integer(target_id) ->
-                    if import_real_resolution?(plan_lights, source_id) do
-                      record =
-                        insert_light!(
-                          bridge,
-                          light,
-                          SpaceMappings.target_id_for(
-                            light,
-                            area_map,
-                            plan_lights,
-                            mapped_space_ids
-                          )
-                        )
-
-                      {record, record.id, false}
-                    else
-                      unless hidden_duplicate_resolution?(plan_lights, source_id) do
-                        Repo.rollback({:duplicate_classification_changed, :light, source_id})
-                      end
-
-                      record = import_hidden_duplicate_light!(bridge, light, target_id)
-                      {record, target_id, true}
-                    end
-
-                  nil ->
-                    cond do
-                      hidden_duplicate_resolution?(plan_lights, source_id) ->
-                        Repo.rollback({:invalid_duplicate, :light, source_id})
-
-                      not explicit_entry?(plan_lights, source_id) ->
-                        Repo.rollback({:stale_resolution, :light, source_id})
-
-                      true ->
-                        record =
-                          insert_light!(
-                            bridge,
-                            light,
-                            SpaceMappings.target_id_for(
-                              light,
-                              area_map,
-                              plan_lights,
-                              mapped_space_ids
-                            )
-                          )
-
-                        {record, record.id, false}
-                    end
-                end
-
-              seen_existing_ids =
-                if hidden_duplicate? do
-                  MapSet.put(acc.seen_existing_ids, record.id)
-                else
-                  acc.seen_existing_ids
-                end
-
-              %{
-                acc
-                | source_id_to_db_id: Map.put(acc.source_id_to_db_id, source_id, record.id),
-                  source_id_to_canonical_db_id:
-                    Map.put(acc.source_id_to_canonical_db_id, source_id, canonical_id),
-                  seen_existing_ids: seen_existing_ids
-              }
+              nil
 
             %Light{} = existing ->
-              record = refresh_light!(bridge, existing, light)
-              canonical_id = record.canonical_light_id || record.id
+              refresh_light!(bridge, existing, light)
 
-              %{
-                acc
-                | source_id_to_db_id: Map.put(acc.source_id_to_db_id, source_id, record.id),
-                  source_id_to_canonical_db_id:
-                    Map.put(acc.source_id_to_canonical_db_id, source_id, canonical_id),
-                  seen_existing_ids: MapSet.put(acc.seen_existing_ids, record.id)
-              }
+            nil ->
+              target = Map.get(duplicate_targets, source_id)
+              canonical_id = duplicate_target!(target, :light, plan_lights, source_id)
+
+              area_id =
+                SpaceMappings.target_id_for(light, area_map, plan_lights, mapped_space_ids)
+
+              bridge
+              |> EntityAttrs.new_light(light, area_id, canonical_id, plan_lights[source_id])
+              |> Repo.insert!()
           end
-      end
-    end)
+
+        if record do
+          %{
+            source_id_to_db_id: Map.put(acc.source_id_to_db_id, source_id, record.id),
+            source_id_to_canonical_db_id:
+              Map.put(
+                acc.source_id_to_canonical_db_id,
+                source_id,
+                record.canonical_light_id || record.id
+              )
+          }
+        else
+          acc
+        end
+    end
   end
 
   defp apply_groups(
@@ -296,197 +216,55 @@ defmodule Hueworks.Import.ReimportApply do
          existing_groups,
          light_result
        ) do
-    initial = %{source_id_to_db_id: %{}, seen_existing_ids: MapSet.new()}
     same_entity_allowed = EntityMatch.same_entity_allowed(existing_groups, groups, :group)
 
-    Enum.reduce(groups, initial, fn group, acc ->
-      source_id = Normalize.entity_source_id(group)
-
-      cond do
-        not is_binary(source_id) ->
-          acc
-
-        not selected?(plan_groups, source_id) ->
-          acc
-
-        true ->
-          case match_for_apply(
-                 existing_groups,
-                 group,
-                 :group,
-                 plan_groups,
-                 same_entity_allowed
-               ) do
+    for group <- groups,
+        source_id = Normalize.entity_source_id(group),
+        selected?(plan_groups, source_id),
+        reduce: %{} do
+      acc ->
+        record =
+          case match_for_apply(existing_groups, group, :group, plan_groups, same_entity_allowed) do
             :ambiguous ->
-              acc
-
-            nil ->
-              {record, hidden_duplicate?} =
-                case Duplicates.group_target(group, light_result.source_id_to_canonical_db_id) do
-                  canonical_group_id when is_integer(canonical_group_id) ->
-                    if import_real_resolution?(plan_groups, source_id) do
-                      {insert_group!(
-                         bridge,
-                         group,
-                         SpaceMappings.target_id_for(
-                           group,
-                           area_map,
-                           plan_groups,
-                           mapped_space_ids
-                         ),
-                         nil
-                       ), false}
-                    else
-                      unless hidden_duplicate_resolution?(plan_groups, source_id) do
-                        Repo.rollback({:duplicate_classification_changed, :group, source_id})
-                      end
-
-                      {insert_group!(bridge, group, nil, canonical_group_id), true}
-                    end
-
-                  _ ->
-                    cond do
-                      hidden_duplicate_resolution?(plan_groups, source_id) ->
-                        Repo.rollback({:invalid_duplicate, :group, source_id})
-
-                      not explicit_entry?(plan_groups, source_id) ->
-                        Repo.rollback({:stale_resolution, :group, source_id})
-
-                      true ->
-                        {insert_group!(
-                           bridge,
-                           group,
-                           SpaceMappings.target_id_for(
-                             group,
-                             area_map,
-                             plan_groups,
-                             mapped_space_ids
-                           ),
-                           nil
-                         ), false}
-                    end
-                end
-
-              seen_existing_ids =
-                if hidden_duplicate? do
-                  MapSet.put(acc.seen_existing_ids, record.id)
-                else
-                  acc.seen_existing_ids
-                end
-
-              %{
-                acc
-                | source_id_to_db_id: Map.put(acc.source_id_to_db_id, source_id, record.id),
-                  seen_existing_ids: seen_existing_ids
-              }
+              nil
 
             %Group{} = existing ->
-              record = refresh_group!(bridge, existing, group)
+              refresh_group!(bridge, existing, group)
 
-              %{
-                acc
-                | source_id_to_db_id: Map.put(acc.source_id_to_db_id, source_id, record.id),
-                  seen_existing_ids: MapSet.put(acc.seen_existing_ids, record.id)
-              }
+            nil ->
+              target = Duplicates.group_target(group, light_result.source_id_to_canonical_db_id)
+              canonical_id = duplicate_target!(target, :group, plan_groups, source_id)
+
+              area_id =
+                SpaceMappings.target_id_for(group, area_map, plan_groups, mapped_space_ids)
+
+              bridge |> EntityAttrs.new_group(group, area_id, canonical_id) |> Repo.insert!()
           end
-      end
-    end)
-  end
 
-  defp refresh_group_lights(groups, memberships, light_map, group_map) do
-    membership_groups =
-      memberships
-      |> Normalize.fetch(:group_lights)
-      |> Kernel.||([])
-      |> Enum.group_by(
-        &Normalize.normalize_source_id(Normalize.fetch(&1, :group_source_id)),
-        &Normalize.normalize_source_id(Normalize.fetch(&1, :light_source_id))
-      )
-
-    groups_by_source_id =
-      Enum.reduce(groups, %{}, fn group, acc ->
-        case Normalize.entity_source_id(group) do
-          nil -> acc
-          group_source_id -> Map.put(acc, group_source_id, group)
-        end
-      end)
-
-    Enum.each(group_map, fn {group_source_id, group_id} ->
-      cond do
-        Map.has_key?(membership_groups, group_source_id) ->
-          refresh_group_membership(
-            group_id,
-            Map.fetch!(membership_groups, group_source_id),
-            light_map
-          )
-
-        upstream_group_members_empty?(Map.get(groups_by_source_id, group_source_id)) ->
-          replace_group_lights(group_id, [])
-
-        true ->
-          :ok
-      end
-    end)
-  end
-
-  defp refresh_group_membership(group_id, light_source_ids, light_map)
-       when is_integer(group_id) do
-    light_ids = Enum.map(light_source_ids, &Map.get(light_map, &1))
-
-    if Enum.all?(light_ids, &is_integer/1) do
-      replace_group_lights(group_id, light_ids)
+        if record, do: Map.put(acc, source_id, record.id), else: acc
     end
   end
 
-  defp refresh_group_membership(_group_id, _light_source_ids, _light_map), do: :ok
-
-  defp replace_group_lights(group_id, light_ids) when is_integer(group_id) do
-    Repo.delete_all(from(gl in GroupLight, where: gl.group_id == ^group_id))
-
-    light_ids
-    |> Enum.uniq()
-    |> Enum.each(fn light_id ->
-      %GroupLight{}
-      |> GroupLight.changeset(%{group_id: group_id, light_id: light_id})
-      |> Repo.insert!(on_conflict: :nothing, conflict_target: [:group_id, :light_id])
-    end)
-  end
-
-  defp replace_group_lights(_group_id, _light_ids), do: :ok
-
-  defp upstream_group_members_empty?(nil), do: false
-
-  defp upstream_group_members_empty?(group) do
-    metadata = Normalize.fetch(group, :metadata) || %{}
-
-    case Normalize.fetch(metadata, :members) do
-      members when is_list(members) -> members == []
-      _ -> false
+  # Only an explicitly accepted duplicate may be born linked. Recheck the
+  # classification at write time rather than trusting the earlier preview.
+  defp duplicate_target!(target, kind, plan, source_id) when is_integer(target) do
+    cond do
+      import_real_resolution?(plan, source_id) -> nil
+      hidden_duplicate_resolution?(plan, source_id) -> target
+      true -> Repo.rollback({:duplicate_classification_changed, kind, source_id})
     end
   end
 
-  defp insert_light!(bridge, light, area_id) do
-    %Light{}
-    |> Light.changeset(bridge |> EntityAttrs.light_attrs(light) |> Map.put(:area_id, area_id))
-    |> Repo.insert!()
-  end
+  defp duplicate_target!(_, kind, plan, source_id) do
+    cond do
+      hidden_duplicate_resolution?(plan, source_id) ->
+        Repo.rollback({:invalid_duplicate, kind, source_id})
 
-  defp import_hidden_duplicate_light!(bridge, light, canonical_light_id) do
-    attrs =
-      bridge
-      |> EntityAttrs.light_attrs(light)
-      |> EntityAttrs.hidden_duplicate_overlay(canonical_light_id, :light)
+      not explicit_entry?(plan, source_id) ->
+        Repo.rollback({:stale_resolution, kind, source_id})
 
-    case Repo.get_by(Light, bridge_id: bridge.id, source_id: attrs.source_id) do
-      nil ->
-        %Light{}
-        |> Light.changeset(attrs)
-        |> Repo.insert!()
-
-      existing ->
-        existing
-        |> Light.changeset(attrs)
-        |> Repo.update!()
+      true ->
+        nil
     end
   end
 
@@ -494,24 +272,6 @@ defmodule Hueworks.Import.ReimportApply do
     existing
     |> Light.changeset(EntityAttrs.light_attrs(bridge, light))
     |> Repo.update!()
-  end
-
-  defp insert_group!(bridge, group, area_id, canonical_group_id) do
-    attrs =
-      bridge
-      |> EntityAttrs.group_attrs(group)
-      |> Map.put(:area_id, area_id)
-
-    attrs =
-      if is_integer(canonical_group_id) do
-        EntityAttrs.hidden_duplicate_overlay(attrs, canonical_group_id, :group)
-      else
-        attrs
-      end
-
-    %Group{}
-    |> Group.changeset(attrs)
-    |> Repo.insert!()
   end
 
   defp refresh_group!(bridge, existing, group) do
@@ -713,18 +473,6 @@ defmodule Hueworks.Import.ReimportApply do
     |> Enum.map(&{:remove_entity, kind, &1})
   end
 
-  defp run_post_commit_effects(side_effects) do
-    Enum.each(side_effects, fn
-      {:remove_entity, :light, id} -> HomeAssistantExport.remove_light(id)
-      {:remove_entity, :group, id} -> HomeAssistantExport.remove_group(id)
-    end)
-
-    if side_effects != [] do
-      HomeAssistantExport.reload()
-      HomeKit.reload()
-    end
-  end
-
   defp resolution_entries(plan, resolution) do
     plan
     |> Enum.reduce([], fn {source_id, entry}, acc ->
@@ -808,12 +556,7 @@ defmodule Hueworks.Import.ReimportApply do
   end
 
   defp selected?(plan, source_id) when is_binary(source_id) do
-    case Normalize.fetch(plan, source_id) do
-      false -> false
-      %{} = entry -> selected_entry?(entry)
-      nil -> false
-      _ -> true
-    end
+    plan |> Normalize.fetch(source_id) |> ReviewPlan.selected_entry?()
   end
 
   defp selected?(_plan, _source_id), do: false
@@ -849,18 +592,6 @@ defmodule Hueworks.Import.ReimportApply do
       end
     else
       false
-    end
-  end
-
-  defp selected_entry?(entry) do
-    resolution = Normalize.resolution_of(entry)
-
-    cond do
-      resolution in ["delete", "skip", "do_not_import", "keep_separate"] -> false
-      resolution in ["import", "import_real", "import_hidden_duplicate", "same_entity"] -> true
-      Map.has_key?(entry, "selected") -> entry["selected"] != false
-      Map.has_key?(entry, :selected) -> entry[:selected] != false
-      true -> true
     end
   end
 

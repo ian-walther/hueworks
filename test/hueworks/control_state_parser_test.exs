@@ -96,7 +96,26 @@ defmodule Hueworks.Control.StateParserTest do
            }
   end
 
-  test "hue_v1_state includes color when colormode is xy" do
+  test "Hue v1 lights ignore inactive temperature in color modes" do
+    for mode <- ["xy", "hs"] do
+      attrs = %{"ct" => 333, "xy" => [0.4, 0.2], "colormode" => mode}
+      assert StateParser.hue_v1_light_state(%{"state" => attrs}) == %{x: 0.4, y: 0.2}
+    end
+  end
+
+  test "Z2M keeps XY precedence and does not infer HS when native white is active" do
+    attrs = %{
+      "color_mode" => "hs",
+      "color" => %{"x" => 0.4, "y" => 0.2, "hue" => 240, "saturation" => 100}
+    }
+
+    assert %{x: 0.4, y: 0.2} = StateParser.z2m_state(attrs, %{})
+    white = Map.merge(attrs, %{"color_mode" => "color_temp", "color_temp" => 400})
+    assert %{kelvin: 2500} = StateParser.z2m_state(white, %{})
+    refute Map.has_key?(StateParser.z2m_state(white, %{}), :x)
+  end
+
+  test "hue_v1_light_state includes color when colormode is xy" do
     light = %{
       "state" => %{
         "on" => true,
@@ -106,7 +125,7 @@ defmodule Hueworks.Control.StateParserTest do
       }
     }
 
-    assert StateParser.hue_v1_state(light, "state") == %{
+    assert StateParser.hue_v1_light_state(light) == %{
              power: :on,
              brightness: 50,
              x: 0.4112,
@@ -114,7 +133,7 @@ defmodule Hueworks.Control.StateParserTest do
            }
   end
 
-  test "hue_v1_state ignores xy when colormode is ct" do
+  test "hue_v1_light_state ignores xy when colormode is ct" do
     light = %{
       "state" => %{
         "on" => true,
@@ -124,21 +143,21 @@ defmodule Hueworks.Control.StateParserTest do
       }
     }
 
-    assert StateParser.hue_v1_state(light, "state") == %{
+    assert StateParser.hue_v1_light_state(light) == %{
              power: :on,
              kelvin: 2500
            }
   end
 
-  test "hue_v1_state preserves explicit off values in individual and group snapshots" do
-    assert StateParser.hue_v1_state(%{"state" => %{"on" => false, "bri" => 127}}, "state") == %{
+  test "hue_v1_light_state preserves explicit off values and ignores remembered actions" do
+    assert StateParser.hue_v1_light_state(%{"state" => %{"on" => false, "bri" => 127}}) == %{
              power: :off,
              brightness: 50
            }
 
-    assert StateParser.hue_v1_state(%{"action" => %{"on" => false}}, "action") == %{power: :off}
-    assert StateParser.hue_v1_state(%{state: %{on: false}}, :state) == %{power: :off}
-    assert StateParser.hue_v1_state(%{"state" => %{}}, "state") == %{}
+    assert StateParser.hue_v1_light_state(%{"action" => %{"on" => false}}) == %{}
+    assert StateParser.hue_v1_light_state(%{state: %{on: false}}) == %{power: :off}
+    assert StateParser.hue_v1_light_state(%{"state" => %{}}) == %{}
   end
 
   test "z2m_state includes color from payload" do

@@ -1,40 +1,41 @@
 defmodule Hueworks.Groups.TopologyTest do
-  use ExUnit.Case, async: true
+  use Hueworks.DataCase, async: false
 
   alias Hueworks.Groups.Topology
 
-  test "derive_subgroups and derive_supergroups use strict subset relationships" do
-    member_sets = %{
-      1 => MapSet.new([1, 2, 3]),
-      2 => MapSet.new([1, 2]),
-      3 => MapSet.new([3]),
-      4 => MapSet.new([1, 2, 3, 4])
-    }
+  alias Hueworks.{Groups, Repo}
+  alias Hueworks.Schemas.{Area, Group, GroupLight, Light}
 
-    assert Topology.derive_subgroups(member_sets) == %{
-             1 => [2, 3],
-             2 => [],
-             3 => [],
-             4 => [1, 2, 3]
-           }
+  test "an Area move cascades to every strict subset and only the parent's lights" do
+    bridge = insert_bridge!(%{name: "Hue", type: :hue, host: "test", credentials: %{}})
+    area = Repo.insert!(%Area{name: "Downstairs"})
 
-    assert Topology.derive_supergroups(member_sets) == %{
-             1 => [4],
-             2 => [4, 1],
-             3 => [4, 1]
-           }
-  end
+    [a, b, c, d] =
+      for i <- 1..4 do
+        Repo.insert!(%Light{
+          bridge_id: bridge.id,
+          source: :hue,
+          source_id: to_string(i),
+          name: "Light #{i}",
+          enabled: i != 2
+        })
+      end
 
-  test "all_subgroups walks nested subgroup graphs without looping" do
-    subgroups_map = %{
-      1 => [2, 3],
-      2 => [4],
-      3 => [4, 5],
-      4 => [1],
-      5 => []
-    }
+    group = fn name, members ->
+      group =
+        Repo.insert!(%Group{bridge_id: bridge.id, source: :hue, source_id: name, name: name})
 
-    assert Enum.sort(Topology.all_subgroups(1, subgroups_map)) == [2, 3, 4, 5]
+      for light <- members, do: Repo.insert!(%GroupLight{group_id: group.id, light_id: light.id})
+      group
+    end
+
+    parent = group.("Parent", [a, b, c])
+    children = [group.("Pair", [a, b]), group.("Nested", [b]), group.("Overlap", [b, c])]
+    others = [group.("Equal", [a, b, c]), group.("Empty", []), group.("Partial", [c, d])]
+
+    assert {:ok, _} = Groups.update_settings(parent, %{area_id: area.id})
+    for moved <- [a, b, c, parent | children], do: assert(Repo.reload!(moved).area_id == area.id)
+    for untouched <- [d | others], do: assert(is_nil(Repo.reload!(untouched).area_id))
   end
 
   test "presentation_tree recursively decomposes scopes into maximal groups and leftover lights" do

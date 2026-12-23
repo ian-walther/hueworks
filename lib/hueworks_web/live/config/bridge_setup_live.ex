@@ -9,6 +9,7 @@ defmodule HueworksWeb.BridgeSetupLive do
 
   alias Hueworks.Import.{
     ApplyError,
+    GroupRequirements,
     Normalize,
     Plan,
     ReviewPlan,
@@ -144,7 +145,12 @@ defmodule HueworksWeb.BridgeSetupLive do
       {:ok, %{bridge: bridge, summary: summary}} ->
         {:noreply,
          socket
-         |> assign(bridge: bridge, import_status: :applied, completion_summary: summary)
+         |> assign(
+           bridge: bridge,
+           import_status: :applied,
+           completion_summary: summary,
+           affected_areas: Hueworks.Scenes.Coverage.affected_areas(bridge.id)
+         )
          |> put_notice(:info, "Bridge import applied successfully.")}
 
       {:error, reason} ->
@@ -165,6 +171,7 @@ defmodule HueworksWeb.BridgeSetupLive do
   attr(:area_id, :any, required: true)
   attr(:entries, :list, required: true)
   attr(:plan, :map, required: true)
+  attr(:requirements, :map, required: true)
 
   def import_entity_section(assigns) do
     assigns =
@@ -202,19 +209,7 @@ defmodule HueworksWeb.BridgeSetupLive do
         </div>
       </header>
       <p :if={@entries == []} class="hw-muted">No <%= String.downcase(@title) %></p>
-      <label :for={entry <- @entries} class="hw-import-checkbox-row">
-        <% source_id = fetch(entry, :source_id) %>
-        <input
-          type="checkbox"
-          checked={ReviewPlan.selected?(@plan, @type, source_id)}
-          phx-click={@event}
-          phx-value-id={source_id}
-        />
-        <span>
-          <strong><%= fetch(entry, :name) %></strong>
-          <small :if={fetch(entry, :classification)}><%= fetch(entry, :classification) %></small>
-        </span>
-      </label>
+      <.entity_choice :for={entry <- @entries} entry={entry} type={@type} plan={@plan} requirements={@requirements} event={@event} />
     </section>
     """
   end
@@ -223,6 +218,7 @@ defmodule HueworksWeb.BridgeSetupLive do
   attr(:type, :atom, required: true)
   attr(:entries, :list, required: true)
   attr(:plan, :map, required: true)
+  attr(:requirements, :map, required: true)
   attr(:areas, :list, required: true)
   attr(:space_suggestions, :any, default: nil)
 
@@ -271,18 +267,7 @@ defmodule HueworksWeb.BridgeSetupLive do
         <% mapping_identity = entity_mapping_identity(@type, entry) %>
         <% suggestion = entity_space_suggestion(@space_suggestions, mapping_identity) %>
         <div class="hw-import-entity-choice">
-          <label class="hw-import-checkbox-row">
-            <input
-              type="checkbox"
-              checked={ReviewPlan.selected?(@plan, @type, source_id)}
-              phx-click={@event}
-              phx-value-id={source_id}
-            />
-            <span>
-              <strong><%= fetch(entry, :name) %></strong>
-              <small :if={fetch(entry, :classification)}><%= fetch(entry, :classification) %></small>
-            </span>
-          </label>
+          <.entity_choice entry={entry} type={@type} plan={@plan} requirements={@requirements} event={@event} />
           <div
             :if={actionable_suggestion?(suggestion)}
             class="hw-import-placement-evidence"
@@ -366,9 +351,9 @@ defmodule HueworksWeb.BridgeSetupLive do
           import_error: nil,
           bridge_import: bridge_import,
           normalized: normalized,
-          plan: plan,
           space_suggestions: suggestions
         )
+        |> update_plan(plan)
         |> put_notice(:info, import_flash_info(bridge_import))
 
       {:error, message} ->
@@ -378,7 +363,33 @@ defmodule HueworksWeb.BridgeSetupLive do
     end
   end
 
-  defp update_plan(socket, plan), do: assign(socket, plan: plan)
+  defp update_plan(socket, plan) do
+    assign(socket,
+      plan: plan,
+      requirements: GroupRequirements.resolve(socket.assigns.normalized, plan, :initial)
+    )
+  end
+
+  defp entity_choice(assigns) do
+    id = Normalize.entity_source_id(assigns.entry)
+    missing = assigns.type == :groups && assigns.requirements.unavailable[id]
+    required = assigns.type == :lights && assigns.requirements.required_by[id]
+    selected = ReviewPlan.selected?(assigns.plan, assigns.type, id)
+    assigns = assign(assigns, id: id, missing: missing, required: required, selected: selected)
+
+    ~H"""
+    <label class="hw-import-checkbox-row">
+      <input type="checkbox" checked={@selected && !@missing} disabled={!!@missing}
+        phx-click={@event} phx-value-id={@id} />
+      <span>
+        <strong><%= fetch(@entry, :name) %></strong>
+        <small :if={fetch(@entry, :classification)}><%= fetch(@entry, :classification) %></small>
+        <small :if={@missing}>Skipped: cannot identify <%= Enum.join(@missing, ", ") %>. Repair the group on the bridge and reimport.</small>
+        <small :if={@required && !@selected}>Required by <%= Enum.join(@required, ", ") %>. Included with individual controls hidden. Check to enable.</small>
+      </span>
+    </label>
+    """
+  end
 
   defp normalized_entries(normalized, key), do: Normalize.fetch(normalized, key) || []
   defp area_action(plan, source_id), do: ReviewPlan.area_action(plan, source_id)

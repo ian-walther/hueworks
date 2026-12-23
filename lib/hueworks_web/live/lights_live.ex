@@ -13,7 +13,7 @@ defmodule HueworksWeb.LightsLive do
   alias HueworksWeb.LightsLive.MessageFlow
   alias HueworksWeb.LightsLive.Presentation
 
-  @action_events ~w(toggle_on toggle_off toggle set_brightness set_color_temp set_color)
+  @action_events ActionFlow.action_events()
 
   @impl true
   def mount(params, session, socket) do
@@ -74,8 +74,6 @@ defmodule HueworksWeb.LightsLive do
              "open_edit",
              "close_edit",
              "show_link_selector",
-             "update_display_name",
-             "save_display_name",
              "update_edit_fields",
              "save_edit_fields"
            ] do

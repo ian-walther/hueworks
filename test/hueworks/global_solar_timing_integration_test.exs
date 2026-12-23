@@ -177,7 +177,7 @@ defmodule Hueworks.GlobalSolarTimingIntegrationTest do
     {area, light} = insert_area_light(context, "Main Floor")
     active_scene(area, light, context.default_circadian)
 
-    assert {:ok, _diff} = ManualControl.apply_power_action(area.id, [light.id], :off)
+    assert {:ok, _diff} = ManualControl.apply_power_action([light.id], :off)
     assert DesiredState.get(:light, light.id) == %{power: :off}
 
     overrides = ActiveScenes.power_overrides(ActiveScenes.get_for_area(area.id))

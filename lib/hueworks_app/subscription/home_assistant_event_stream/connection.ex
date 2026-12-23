@@ -5,15 +5,11 @@ defmodule Hueworks.Subscription.HomeAssistantEventStream.Connection do
 
   require Logger
 
-  import Ecto.Query, only: [from: 2]
-
   alias Hueworks.ExternalScenes
   alias Hueworks.HomeAssistant.Host
   alias Hueworks.HomeAssistant.TokenProvider
-  alias Hueworks.Control.{GroupState, Indexes, State}
+  alias Hueworks.Control.{GroupState, Indexes}
   alias Hueworks.Control.StateParser
-  alias Hueworks.Repo
-  alias Hueworks.Schemas.Group
 
   @refresh_interval_ms 2_000
   @default_keepalive_ms 30_000
@@ -53,6 +49,7 @@ defmodule Hueworks.Subscription.HomeAssistantEventStream.Connection do
         lights: %{},
         groups: %{},
         group_members: %{},
+        groups_by_light: %{},
         last_refresh_at: 0
       }
 
@@ -155,33 +152,29 @@ defmodule Hueworks.Subscription.HomeAssistantEventStream.Connection do
     {:reply, {:text, Jason.encode!(payload)}, state}
   end
 
-  defp handle_event(%{"event_type" => "state_changed", "data" => data}, state) do
-    entity_id = data["entity_id"]
-    new_state = data["new_state"]
+  defp handle_event(
+         %{
+           "event_type" => "state_changed",
+           "data" => %{"entity_id" => id, "new_state" => report}
+         },
+         state
+       )
+       when is_binary(id) and is_map(report) do
+    state = maybe_refresh_indexes(state, id)
 
-    if is_binary(entity_id) and is_map(new_state) do
-      state = maybe_refresh_indexes(state, entity_id)
+    case {state.lights[id], state.groups[id]} do
+      {%{} = light, _} ->
+        GroupState.observe_light(state, light.id, StateParser.home_assistant_state(report, light))
 
-      case Map.get(state.lights, entity_id) do
-        nil ->
-          case Map.get(state.groups, entity_id) do
-            nil ->
-              state
+      {nil, %{} = group} ->
+        update = StateParser.home_assistant_state(report, group)
+        if update != %{}, do: GroupState.refresh_group(state, id, report: update)
 
-            group ->
-              state_update = StateParser.home_assistant_state(new_state, group)
-              State.put(:group, group.id, state_update)
-              project_group_from_members(state, entity_id, group.id)
-              state
-          end
-
-        light ->
-          State.put(:light, light.id, StateParser.home_assistant_state(new_state, light))
-          state
-      end
-    else
-      state
+      _ ->
+        :ok
     end
+
+    state
   end
 
   defp handle_event(%{"event_type" => "call_service", "data" => data}, state) do
@@ -198,7 +191,7 @@ defmodule Hueworks.Subscription.HomeAssistantEventStream.Connection do
 
   defp maybe_refresh_indexes(state, entity_id) do
     cond do
-      Indexes.version(state.bridge.id) != Map.get(state, :index_version) -> refresh_indexes(state)
+      Indexes.stale?(state, state.bridge.id) -> refresh_indexes(state)
       Map.has_key?(state.lights, entity_id) or Map.has_key?(state.groups, entity_id) -> state
       true -> refresh_indexes_if_due(state)
     end
@@ -216,32 +209,13 @@ defmodule Hueworks.Subscription.HomeAssistantEventStream.Connection do
   end
 
   defp refresh_indexes(state) do
-    version = Indexes.version(state.bridge.id)
-    lights = Indexes.lights_by_source_id(state.bridge.id, :ha)
-    {groups, group_members} = load_groups(state.bridge.id, lights)
-
-    Map.merge(state, %{
-      index_version: version,
-      lights: lights,
-      groups: groups,
-      group_members: group_members,
-      last_refresh_at: System.monotonic_time(:millisecond)
-    })
+    state
+    |> Map.merge(Indexes.observation_indexes(state.bridge.id, :ha))
+    |> Map.put(:last_refresh_at, System.monotonic_time(:millisecond))
   end
 
   defp refresh_due?(_now, last_refresh_at) when last_refresh_at in [nil, 0], do: true
   defp refresh_due?(now, last_refresh_at), do: now - last_refresh_at > @refresh_interval_ms
-
-  # A group report is the group's own state. Members' observed state comes only from their
-  # own reports; once they have any, the group's state is the projection derived from them.
-  defp project_group_from_members(state, entity_id, group_id) do
-    light_ids = Map.get(state.group_members, entity_id, [])
-
-    case GroupState.derive_from_light_ids(light_ids) do
-      derived when derived != %{} -> State.put(:group, group_id, derived)
-      _ -> :ok
-    end
-  end
 
   defp scene_entity_ids_from_service_data(%{"service_data" => service_data})
        when is_map(service_data) do
@@ -259,36 +233,6 @@ defmodule Hueworks.Subscription.HomeAssistantEventStream.Connection do
   defp normalize_entity_ids(value) when is_binary(value), do: [value]
   defp normalize_entity_ids(values) when is_list(values), do: Enum.filter(values, &is_binary/1)
   defp normalize_entity_ids(_value), do: []
-
-  defp load_groups(bridge_id, lights_by_source_id) do
-    groups =
-      Repo.all(
-        from(g in Group,
-          where:
-            g.bridge_id == ^bridge_id and g.source == :ha and g.enabled == true and
-              is_nil(g.canonical_group_id)
-        )
-      )
-      |> Repo.preload(:extended_warm_profile)
-
-    group_map =
-      Enum.reduce(groups, %{}, fn group, acc -> Map.put(acc, group.source_id, group) end)
-
-    members_map =
-      Enum.reduce(groups, %{}, fn group, acc ->
-        members = get_in(group.metadata, ["members"]) || []
-
-        light_ids =
-          members
-          |> Enum.map(&Map.get(lights_by_source_id, to_string(&1)))
-          |> Enum.filter(&is_map/1)
-          |> Enum.map(& &1.id)
-
-        Map.put(acc, group.source_id, light_ids)
-      end)
-
-    {group_map, members_map}
-  end
 
   defp next_id(state) do
     {state.next_id, %{state | next_id: state.next_id + 1}}

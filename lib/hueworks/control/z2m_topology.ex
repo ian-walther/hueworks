@@ -1,50 +1,6 @@
 defmodule Hueworks.Control.Z2MTopology do
   @moduledoc false
 
-  import Ecto.Query, only: [from: 2]
-
-  alias Hueworks.Control.Indexes
-  alias Hueworks.Repo
-  alias Hueworks.Schemas.Group
-
-  def load_indexes(bridge_id) do
-    version = Indexes.version(bridge_id)
-    lights_by_source_id = Indexes.lights_by_source_id(bridge_id, :z2m)
-
-    groups =
-      Repo.all(
-        from(g in Group,
-          where:
-            g.bridge_id == ^bridge_id and g.source == :z2m and g.enabled == true and
-              is_nil(g.canonical_group_id)
-        )
-      )
-      |> Repo.preload(:extended_warm_profile)
-
-    groups_by_source_id =
-      Enum.reduce(groups, %{}, fn group, acc -> Map.put(acc, group.source_id, group) end)
-
-    group_member_lights =
-      Enum.reduce(groups, %{}, fn group, acc ->
-        members = get_in(group.metadata, ["members"]) || []
-
-        lights =
-          members
-          |> Enum.map(&Map.get(lights_by_source_id, to_string(&1)))
-          |> Enum.filter(&is_map/1)
-
-        Map.put(acc, group.source_id, lights)
-      end)
-
-    %{
-      index_version: version,
-      lights_by_source_id: lights_by_source_id,
-      groups_by_source_id: groups_by_source_id,
-      group_member_lights: group_member_lights,
-      group_source_ids_by_light_source_id: invert_group_members(group_member_lights)
-    }
-  end
-
   # The subscription and every command topic use the base topic verbatim, so a leading or
   # trailing separator is part of the topic the broker delivers and must be matched.
   def base_levels(base_topic) when is_binary(base_topic), do: String.split(base_topic, "/")
@@ -86,13 +42,5 @@ defmodule Hueworks.Control.Z2MTopology do
       {:ok, decoded} when is_map(decoded) -> {:ok, decoded}
       _ -> :ignore
     end
-  end
-
-  defp invert_group_members(group_member_lights) do
-    Enum.reduce(group_member_lights, %{}, fn {group_source_id, lights}, acc ->
-      Enum.reduce(lights, acc, fn light, inner ->
-        Map.update(inner, light.source_id, [group_source_id], &[group_source_id | &1])
-      end)
-    end)
   end
 end

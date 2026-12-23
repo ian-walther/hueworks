@@ -297,10 +297,10 @@ defmodule Hueworks.ScenesQueueingTest do
         timezone: "America/New_York"
       })
 
-    {:ok, active_scene} = ActiveScenes.set_active(scene)
+    {:ok, _active_scene} = ActiveScenes.set_active(scene)
 
     assert {:ok, _diff, _updated} =
-             Scenes.apply_active_scene(scene, active_scene,
+             Scenes.refresh_active_scene(scene.id,
                now: ny_dt("2026-03-31 05:00:00"),
                occupied: true,
                preserve_power_latches: true
@@ -312,7 +312,7 @@ defmodule Hueworks.ScenesQueueingTest do
     sibling_id = ([light_one.id, light_two.id] -- [first_id]) |> List.first()
 
     assert {:ok, _diff, _updated} =
-             Scenes.apply_active_scene(scene, active_scene,
+             Scenes.refresh_active_scene(scene.id,
                now: ny_dt("2026-03-31 05:30:00"),
                occupied: true,
                preserve_power_latches: true

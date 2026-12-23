@@ -7,7 +7,6 @@ defmodule Hueworks.HomeKit.Status do
   def unable_to_communicate, do: -70_402
   def busy, do: -70_403
   def read_only, do: -70_404
-  def write_only, do: -70_405
   def not_found, do: -70_409
   def invalid_value, do: -70_410
 end

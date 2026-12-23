@@ -23,7 +23,12 @@ runtime_io_disabled =
 config :hueworks, :runtime_io_disabled, runtime_io_disabled
 
 if runtime_io_disabled do
-  config :mdns_lite, hosts: [], ipv4_only: true
+  # mdns_lite still builds PTR records from the first host with UDP disabled.
+  config :mdns_lite,
+    hosts: ["hueworks-offline"],
+    ipv4_only: true,
+    skip_udp: true,
+    dns_bridge_enabled: false
 end
 
 homekit_runtime_enabled =
@@ -74,8 +79,6 @@ homekit_mdns_host =
 if is_binary(homekit_mdns_host) and homekit_mdns_host != "" do
   config :hueworks, :homekit_mdns_host, homekit_mdns_host
 
-  # An I/O-disabled instance keeps the empty host list set above, so a verification copy
-  # never answers for the live instance's name.
   unless runtime_io_disabled do
     config :mdns_lite,
       hosts: [homekit_mdns_host],

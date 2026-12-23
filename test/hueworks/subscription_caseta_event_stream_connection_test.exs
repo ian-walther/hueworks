@@ -49,10 +49,10 @@ defmodule Hueworks.Subscription.CasetaEventStream.ConnectionTest do
         enabled: true
       })
 
-    state = %{
-      bridge: bridge,
-      lights: %{light.source_id => light.id}
-    }
+    state =
+      bridge.id
+      |> Hueworks.Control.Indexes.observation_indexes(:caseta)
+      |> Map.put(:bridge, bridge)
 
     payload = %{
       "Body" => %{
@@ -129,7 +129,7 @@ defmodule Hueworks.Subscription.CasetaEventStream.ConnectionTest do
 
     assert {:reply, :ok, refreshed} = Connection.handle_call(:refresh_indexes, nil, state)
     assert refreshed.socket == :fake_socket
-    assert refreshed.lights == %{"1" => light.id}
+    assert Map.fetch!(refreshed.lights, "1").id == light.id
     assert_receive {:subscription, "/button/2/status/event"}
     assert DesiredState.get(:light, light.id) == nil
     Repo.update!(Ecto.Changeset.change(light, enabled: false))
@@ -183,7 +183,7 @@ defmodule Hueworks.Subscription.CasetaEventStream.ConnectionTest do
 
     assert {:noreply, refreshed_state} = Connection.handle_frame(Jason.encode!(payload), state)
     assert State.get(:light, light.id) == %{power: :on, brightness: 64}
-    assert Map.fetch!(refreshed_state.lights, light.source_id) == light.id
+    assert Map.fetch!(refreshed_state.lights, light.source_id).id == light.id
   end
 
   test "unknown zone status refresh is rate limited" do

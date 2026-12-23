@@ -3,6 +3,20 @@ defmodule Hueworks.Import.IdentifiersTest do
 
   alias Hueworks.Import.Identifiers
 
+  test "native and JSON keys select the same durable identifiers" do
+    for {source, hardware} <- [
+          hue: %{uniqueid: "hue-id"},
+          ha: %{unique_id: "registry-id"},
+          caseta: %{device_id: "device-id"},
+          z2m: %{ieee_address: "ieee-id", id: 4}
+        ] do
+      light = %{source: source, source_id: "external", metadata: hardware}
+      json = light |> Jason.encode!() |> Jason.decode!()
+      assert Identifiers.light_external_id(light) == Identifiers.light_external_id(json)
+      assert Identifiers.group_external_id(light) == Identifiers.group_external_id(json)
+    end
+  end
+
   test "light_external_id prefers stable identifiers by source" do
     hue_light = %{
       source: :hue,

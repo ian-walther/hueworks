@@ -1,26 +1,12 @@
 defmodule Hueworks.Subscription.HueEventStream.Mapper do
   @moduledoc false
 
-  import Ecto.Query, only: [from: 2]
-
-  alias Hueworks.Control.{GroupState, State}
-  alias Hueworks.Control.StateParser
-  alias Hueworks.Schemas.Group
-  alias Hueworks.Schemas.GroupLight
-  alias Hueworks.Repo
-
-  def load_group_maps(bridge_id) do
-    group_lights = load_group_lights(bridge_id)
-    group_light_ids = invert_group_lights(group_lights)
-    {group_light_ids, group_lights}
-  end
+  alias Hueworks.Control.{GroupState, State, StateParser}
 
   def handle_resource(%{"type" => "light"} = resource, state) do
     with {:ok, v1_id} <- v1_id_from_event(resource, "/lights/"),
-         %{id: db_id} <- Map.get(state.lights_by_id, v1_id) do
-      attrs = StateParser.hue_event_state(resource)
-      State.put(:light, db_id, attrs)
-      refresh_groups_for_light(state, db_id, attrs)
+         %{id: db_id} <- Map.get(state.lights, v1_id) do
+      GroupState.observe_light(state, db_id, StateParser.hue_event_state(resource))
     else
       _ -> :ok
     end
@@ -28,7 +14,7 @@ defmodule Hueworks.Subscription.HueEventStream.Mapper do
 
   def handle_resource(%{"type" => "grouped_light"} = resource, state) do
     with {:ok, v1_id} <- v1_group_id(resource),
-         %{id: db_id} <- Map.get(state.groups_by_id, v1_id) do
+         %{id: db_id} <- Map.get(state.groups, v1_id) do
       attrs = StateParser.hue_event_state(resource)
       State.put(:group, db_id, attrs)
     else
@@ -42,13 +28,13 @@ defmodule Hueworks.Subscription.HueEventStream.Mapper do
     Enum.any?(resources, fn
       %{"type" => "light"} = resource ->
         case v1_id_from_event(resource, "/lights/") do
-          {:ok, v1_id} -> Map.get(state.lights_by_id, v1_id) == nil
+          {:ok, v1_id} -> Map.get(state.lights, v1_id) == nil
           _ -> false
         end
 
       %{"type" => "grouped_light"} = resource ->
         case v1_group_id(resource) do
-          {:ok, v1_id} -> Map.get(state.groups_by_id, v1_id) == nil
+          {:ok, v1_id} -> Map.get(state.groups, v1_id) == nil
           _ -> false
         end
 
@@ -78,46 +64,6 @@ defmodule Hueworks.Subscription.HueEventStream.Mapper do
       :error ->
         owner_id_v1 = get_in(resource, ["owner", "id_v1"])
         v1_id_from_id_v1(owner_id_v1, "/groups/")
-    end
-  end
-
-  defp load_group_lights(bridge_id) do
-    Repo.all(
-      from(gl in GroupLight,
-        join: g in Group,
-        on: g.id == gl.group_id,
-        where: g.bridge_id == ^bridge_id and g.source == :hue,
-        select: {gl.group_id, gl.light_id}
-      )
-    )
-    |> Enum.reduce(%{}, fn {group_id, light_id}, acc ->
-      Map.update(acc, group_id, [light_id], fn existing -> [light_id | existing] end)
-    end)
-  end
-
-  defp invert_group_lights(group_lights) do
-    Enum.reduce(group_lights, %{}, fn {group_id, light_ids}, acc ->
-      Enum.reduce(light_ids, acc, fn light_id, inner ->
-        Map.update(inner, light_id, [group_id], fn existing -> [group_id | existing] end)
-      end)
-    end)
-  end
-
-  defp refresh_groups_for_light(_state, _light_id, attrs) when attrs == %{}, do: :ok
-
-  defp refresh_groups_for_light(state, light_id, _attrs) do
-    state.group_light_ids
-    |> Map.get(light_id, [])
-    |> Enum.uniq()
-    |> Enum.each(&refresh_group_from_members(state, &1))
-  end
-
-  defp refresh_group_from_members(state, group_id) do
-    with member_ids when is_list(member_ids) <- Map.get(state.group_lights, group_id),
-         derived when derived != %{} <- GroupState.derive_from_light_ids(member_ids) do
-      State.put(:group, group_id, derived)
-    else
-      _ -> :ok
     end
   end
 end

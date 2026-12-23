@@ -287,6 +287,9 @@ defmodule HueworksWeb.SceneEditorLive do
     "Choose a Presence Input for every Follow Presence light (#{light_name})."
   end
 
+  defp save_error_message(:coverage_changed, _socket),
+    do: "The lights in this Area changed. Reload the editor to review the new assignments."
+
   defp save_error_message(:stale_reference, _socket),
     do: "A light or Presence Input in this scene no longer exists. Reload the page."
 
@@ -510,7 +513,10 @@ defmodule HueworksWeb.SceneEditorLive do
             Map.put(group, :light_ids, light_ids)
           end)
 
-        {area.lights, groups_with_lights, area.presence_inputs}
+        # A hidden bulb may be in use through a group assigned to another Area.
+        in_use = area.lights |> Enum.map(& &1.id) |> Hueworks.Scenes.Membership.in_use_light_ids()
+        lights = Enum.map(area.lights, &Map.put(&1, :in_use?, MapSet.member?(in_use, &1.id)))
+        {lights, groups_with_lights, area.presence_inputs}
     end
   end
 

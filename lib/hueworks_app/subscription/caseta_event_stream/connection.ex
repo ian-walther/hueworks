@@ -8,11 +8,12 @@ defmodule Hueworks.Subscription.CasetaEventStream.Connection do
   import Ecto.Query, only: [from: 2]
 
   alias Hueworks.Control.CasetaLeap
-  alias Hueworks.Control.State
+  alias Hueworks.Control.GroupState
+  alias Hueworks.Control.Indexes
   alias Hueworks.Control.StateParser
   alias Hueworks.Picos
   alias Hueworks.Repo
-  alias Hueworks.Schemas.{Light, PicoButton, PicoDevice}
+  alias Hueworks.Schemas.{PicoButton, PicoDevice}
 
   @refresh_interval_ms 2_000
   @default_keepalive_ms 30_000
@@ -60,12 +61,9 @@ defmodule Hueworks.Subscription.CasetaEventStream.Connection do
       {:ok, socket} ->
         :ssl.setopts(socket, active: false, packet: :line)
 
-        state = %{
-          state
-          | socket: socket,
-            lights: load_lights(state.bridge.id),
-            pico_button_ids: load_pico_button_ids(state.bridge.id)
-        }
+        state =
+          %{state | socket: socket, pico_button_ids: load_pico_button_ids(state.bridge.id)}
+          |> load_lights()
 
         read_initial_zone_status(socket, state)
 
@@ -161,14 +159,11 @@ defmodule Hueworks.Subscription.CasetaEventStream.Connection do
     level = zone_status["Level"]
     state = maybe_refresh_for_zone(state, zone_id)
 
-    case Map.get(state.lights, to_string(zone_id)) do
-      nil ->
-        state
-
-      light_id ->
-        State.put(:light, light_id, StateParser.caseta_level_state(level))
-        state
+    if light = Map.get(state.lights, to_string(zone_id)) do
+      GroupState.observe_light(state, light.id, StateParser.caseta_level_state(level))
     end
+
+    state
   end
 
   defp log_pico_event(button_status, message, state) do
@@ -230,16 +225,15 @@ defmodule Hueworks.Subscription.CasetaEventStream.Connection do
       }
 
     with :ok <- CasetaLeap.send_request(:ssl, socket, request),
-         {:ok, decoded} <- read_until_match(socket, "/zone/status", 5000) do
-      decoded
-      |> zone_status_list()
-      |> Enum.each(&handle_zone_status(&1, state))
+         {:ok, decoded} <- CasetaLeap.read_until_match(socket, "/zone/status", 5000, :message),
+         {:ok, zones} <- CasetaLeap.zone_statuses(decoded) do
+      Enum.each(zones, &handle_zone_status(&1, state))
     else
+      {:error, :invalid_response} ->
+        :ok
+
       {:error, reason} ->
         Logger.warning("Caseta LEAP initial zone status failed: #{inspect(reason)}")
-
-      other ->
-        Logger.warning("Caseta LEAP initial zone status failed: #{inspect(other)}")
     end
   end
 
@@ -284,21 +278,12 @@ defmodule Hueworks.Subscription.CasetaEventStream.Connection do
     end
   end
 
-  defp read_until_match(socket, url, timeout) do
-    CasetaLeap.read_until_match(socket, url, timeout, :message)
-  end
-
   defp decode_message(line) do
     CasetaLeap.decode_message(line)
   end
 
-  defp load_lights(bridge_id) do
-    Repo.all(
-      from(l in Light,
-        where: l.bridge_id == ^bridge_id and l.source == :caseta and l.enabled == true
-      )
-    )
-    |> Enum.reduce(%{}, fn light, acc -> Map.put(acc, light.source_id, light.id) end)
+  defp load_lights(state) do
+    Map.merge(state, Indexes.observation_indexes(state.bridge.id, :caseta))
   end
 
   defp load_pico_button_ids(bridge_id) do
@@ -315,10 +300,10 @@ defmodule Hueworks.Subscription.CasetaEventStream.Connection do
   end
 
   defp maybe_refresh_for_zone(state, zone_id) do
-    if Map.has_key?(state.lights, to_string(zone_id)) do
-      state
-    else
-      refresh_indexes_if_due(state)
+    cond do
+      Indexes.stale?(state, state.bridge.id) -> load_lights(state)
+      Map.has_key?(state.lights, to_string(zone_id)) -> state
+      true -> refresh_indexes_if_due(state)
     end
   end
 
@@ -345,8 +330,8 @@ defmodule Hueworks.Subscription.CasetaEventStream.Connection do
     old_button_ids = Map.get(state, :pico_button_ids, [])
 
     state
+    |> load_lights()
     |> Map.merge(%{
-      lights: load_lights(state.bridge.id),
       pico_button_ids: load_pico_button_ids(state.bridge.id),
       last_refresh_at: System.monotonic_time(:millisecond)
     })
@@ -355,17 +340,6 @@ defmodule Hueworks.Subscription.CasetaEventStream.Connection do
 
   defp refresh_due?(_now, last_refresh_at) when last_refresh_at in [nil, 0], do: true
   defp refresh_due?(now, last_refresh_at), do: now - last_refresh_at > @refresh_interval_ms
-
-  defp zone_status_list(%{"Body" => %{"ZoneStatus" => statuses}}) when is_list(statuses),
-    do: statuses
-
-  defp zone_status_list(%{"Body" => %{"ZoneStatus" => status}}) when is_map(status),
-    do: [status]
-
-  defp zone_status_list(%{"Body" => %{"ZoneStatuses" => statuses}}) when is_list(statuses),
-    do: statuses
-
-  defp zone_status_list(_decoded), do: []
 
   defp connect(bridge) do
     CasetaLeap.connect(bridge)

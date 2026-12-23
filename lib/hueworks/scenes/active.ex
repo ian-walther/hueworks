@@ -11,7 +11,7 @@ defmodule Hueworks.Scenes.Active do
   alias Hueworks.Scenes.PowerPolicy
   alias Hueworks.Schemas.{ActiveScene, Light, Scene, SceneComponent, SceneComponentLight}
 
-  def refresh_scene(scene_id) when is_integer(scene_id) do
+  def refresh_scene(scene_id, opts) when is_integer(scene_id) do
     scene_id
     |> then(&Repo.get(Scene, &1))
     |> case do
@@ -19,34 +19,36 @@ defmodule Hueworks.Scenes.Active do
         {:error, :not_found}
 
       %Scene{} = scene ->
-        scene.area_id
-        |> ActiveScenes.get_for_area()
-        |> case do
+        ActiveScenes.with_current(scene.area_id, fn
           # A save applies the policy the scene now holds. Manual retention comes only from
           # the active scene's stored `power_overrides`, which the apply merges either way; a
           # desired off the scene wrote itself, or one left from the previous scene, is not a
           # manual off.
           %{scene_id: ^scene_id} = active_scene ->
-            Scenes.apply_active_scene(scene, active_scene, preserve_power_latches: false)
+            Scenes.Apply.apply_active_scene(
+              scene,
+              active_scene,
+              Keyword.put_new(opts, :preserve_power_latches, false)
+            )
 
           _ ->
             {:ok, %{}, %{}}
-        end
+        end)
     end
   end
 
   def refresh_for_light_state(light_state_id) when is_integer(light_state_id) do
     light_state_id
-    |> active_scene_pairs_for_light_state()
-    |> Enum.reduce([], fn {scene, active_scene}, acc ->
-      scene
-      |> Scenes.apply_active_scene(active_scene,
-        preserve_power_latches: true
-      )
-      |> case do
-        {:ok, _diff, _updated} -> [scene | acc]
-        _ -> acc
-      end
+    |> active_scenes_for_light_state()
+    |> Enum.reduce([], fn scene, acc ->
+      ActiveScenes.with_current(scene.area_id, fn
+        %{scene_id: id} = current when id == scene.id ->
+          Scenes.Apply.apply_active_scene(scene, current, preserve_power_latches: true)
+          [scene | acc]
+
+        _ ->
+          acc
+      end)
     end)
     |> Enum.reverse()
     |> then(&{:ok, &1})
@@ -75,64 +77,41 @@ defmodule Hueworks.Scenes.Active do
 
   def follow_presence_light_ids(_scene_id, _presence_input_id), do: []
 
-  def recompute_lights(area_id, light_ids, opts)
-      when is_integer(area_id) and is_list(light_ids) do
+  def recompute_lights(nil, _light_ids, _opts), do: {:ok, %{}, %{}}
+
+  def recompute_lights(%ActiveScene{} = active_scene, light_ids, opts)
+      when is_list(light_ids) do
     light_ids =
       light_ids
       |> Enum.filter(&is_integer/1)
       |> Enum.uniq()
 
-    case {light_ids, ActiveScenes.get_for_area(area_id)} do
-      {[], _active_scene} ->
-        {:ok, %{}, %{}}
-
-      {_light_ids, nil} ->
-        {:ok, %{}, %{}}
-
-      {_light_ids, active_scene} ->
-        with {:ok, active_scene, power_overrides} <-
-               persist_power_overrides(active_scene, area_id, light_ids, opts) do
-          active_scene.scene_id
-          |> Scenes.get_scene()
-          |> case do
-            nil ->
-              {:error, :not_found}
-
-            scene ->
-              Scenes.apply_active_scene(scene, active_scene,
-                preserve_power_latches: true,
-                target_light_ids: light_ids,
-                circadian_only: Keyword.get(opts, :circadian_only, false),
-                power_overrides: power_overrides,
-                now: Keyword.get(opts, :now, DateTime.utc_now()),
-                trace: Keyword.get(opts, :trace),
-                origin: Keyword.get(opts, :origin, :manual),
-                transition_policy: Keyword.get(opts, :transition_policy),
-                force_dispatch_light_ids: Keyword.get(opts, :force_dispatch_light_ids),
-                group_candidate_light_ids: Keyword.get(opts, :group_candidate_light_ids)
-              )
-          end
-        end
+    with [_ | _] <- light_ids,
+         %Scene{} = scene <- Scenes.get_scene(active_scene.scene_id),
+         {:ok, current} <- persist_power_overrides(active_scene, light_ids, opts) do
+      Scenes.Apply.apply_active_scene(scene, current,
+        preserve_power_latches: true,
+        target_light_ids: light_ids,
+        now: Keyword.get(opts, :now, DateTime.utc_now()),
+        trace: Keyword.get(opts, :trace),
+        origin: Keyword.get(opts, :origin, :manual),
+        transition_policy: Keyword.get(opts, :transition_policy),
+        force_dispatch_light_ids: Keyword.get(opts, :force_dispatch_light_ids),
+        group_candidate_light_ids: Keyword.get(opts, :group_candidate_light_ids)
+      )
+    else
+      [] -> {:ok, %{}, %{}}
+      nil -> {:error, :not_found}
+      {:error, _} = error -> error
     end
   end
 
-  def recompute_lights(_area_id, _light_ids, _opts), do: {:error, :invalid_args}
-
-  def recompute_circadian_lights(area_id, light_ids, opts)
-      when is_integer(area_id) and is_list(light_ids) do
-    opts
-    |> Keyword.put(:circadian_only, true)
-    |> then(&recompute_lights(area_id, light_ids, &1))
-  end
-
-  def recompute_circadian_lights(_area_id, _light_ids, _opts), do: {:error, :invalid_args}
-
-  defp persist_power_overrides(active_scene, area_id, light_ids, opts) do
+  defp persist_power_overrides(active_scene, light_ids, opts) do
     opts
     |> Keyword.get(:power_override)
     |> case do
       nil ->
-        {:ok, active_scene, %{}}
+        {:ok, active_scene}
 
       power when power in [:on, :off] ->
         # Only a light the scene applies to under an overridable policy keeps a manual
@@ -147,23 +126,14 @@ defmodule Hueworks.Scenes.Active do
         persist_fun =
           Keyword.get(opts, :power_override_persist_fun, &ActiveScenes.merge_power_overrides/2)
 
-        case persist_fun.(area_id, power_overrides) do
-          {:ok, updated_active_scene} ->
-            {:ok, updated_active_scene, power_overrides}
-
-          {:error, _reason} = error ->
-            error
-
-          other ->
-            {:error, {:invalid_power_override_persist_result, other}}
-        end
+        persist_fun.(active_scene, power_overrides)
 
       _power ->
         {:error, :invalid_power_override}
     end
   end
 
-  defp active_scene_pairs_for_light_state(light_state_id) do
+  defp active_scenes_for_light_state(light_state_id) do
     light_state_id
     |> scene_ids_for_light_state()
     |> then(fn scene_ids ->
@@ -172,7 +142,7 @@ defmodule Hueworks.Scenes.Active do
           join: a in ActiveScene,
           on: a.scene_id == s.id and a.area_id == s.area_id,
           where: s.id in ^scene_ids,
-          select: {s, a}
+          select: s
         )
       )
     end)

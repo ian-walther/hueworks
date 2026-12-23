@@ -13,7 +13,7 @@ defmodule Hueworks.Lights.ManualControl do
   a level, sent to a target with a light that is not already on, is applied as a power-on
   through the scene and its levels are dropped.
 
-  Each target light is commanded under its own Area, whatever Area the caller names: a group's
+  Each target light is commanded under its own Area: a group's
   members placed in other Areas are planned there and follow their own Area's active scene. Within
   an Area with an active scene, only the lights the scene covers
   (`Scenes.Active.scene_light_ids/1`) follow it; a light it does not cover (one that joined the
@@ -34,33 +34,56 @@ defmodule Hueworks.Lights.ManualControl do
   alias Hueworks.Control.Apply, as: ControlApply
   alias Hueworks.Control.{DesiredState, GroupState, LightStateSemantics, ManualBaseline, State}
   alias Hueworks.Repo
-  alias Hueworks.Scenes
   alias Hueworks.Scenes.Active, as: ActiveScene
   alias Hueworks.Scenes.Membership
   alias Hueworks.Schemas.Light
 
   @level_keys [:brightness, :kelvin, :x, :y]
 
-  # The caller's Area is not used for membership; each light's own Area is.
-  def apply_updates(_area_id, light_ids, desired_update, opts \\ [])
+  def apply_updates(light_ids, desired_update, opts \\ [])
       when is_list(light_ids) and is_map(desired_update) and is_list(opts) do
     update = LightStateSemantics.normalize_keys(desired_update)
-    levels? = manual_adjustment_keys?(desired_update)
+    levels? = level_update?(update)
 
     with {:ok, parts} <- partition_by_area(light_ids) do
       parts
-      |> Enum.flat_map(fn part -> update_part(part, update, levels?, opts) end)
-      |> merge_update_results()
+      |> apply_parts(&update_part(&1, update, levels?, opts))
+      |> merge_results()
     end
   end
 
-  def apply_power_action(_area_id, light_ids, power, opts \\ [])
+  def apply_power_action(light_ids, power, opts \\ []) do
+    with {:ok, applied} <- apply_power_by_light(light_ids, power, opts) do
+      {:ok, power_projection(light_ids, applied)}
+    end
+  end
+
+  # Never borrow attributes from a neighbor for a held or unplaced member.
+  defp power_projection([id], applied), do: Map.get(applied, id, %{})
+
+  defp power_projection(ids, applied) do
+    if Enum.all?(ids, &Map.has_key?(applied, &1)),
+      do: GroupState.derive_from_states(Map.values(applied), length(ids)),
+      else: %{}
+  end
+
+  def apply_power_by_light(light_ids, power, opts \\ [])
       when is_list(light_ids) and power in [:on, :off] and is_list(opts) do
     with {:ok, parts} <- partition_by_area(light_ids) do
       parts
-      |> Enum.flat_map(fn part -> power_part(part, power, opts) end)
-      |> merge_power_results()
+      |> apply_parts(&power_part(&1, power, opts))
+      |> merge_results()
     end
+  end
+
+  # Never hold one Area's lock while taking another. Coverage and the override
+  # transaction must see the same activation, including same-scene reactivation.
+  defp apply_parts(parts, fun) do
+    Enum.flat_map(parts, fn {area_id, ids} ->
+      ActiveScenes.with_current(area_id, fn active ->
+        fun.(split_covered(area_id, ids, active))
+      end)
+    end)
   end
 
   @doc """
@@ -69,8 +92,13 @@ defmodule Hueworks.Lights.ManualControl do
   """
   def scene_owned?(light_ids) when is_list(light_ids) do
     case partition_by_area(light_ids) do
-      {:ok, [_ | _] = parts} -> Enum.all?(parts, &(&1.uncovered == []))
-      _other -> false
+      {:ok, [_ | _] = parts} ->
+        Enum.all?(parts, fn {id, ids} ->
+          split_covered(id, ids, ActiveScenes.get_for_area(id)).uncovered == []
+        end)
+
+      _other ->
+        false
     end
   end
 
@@ -140,14 +168,11 @@ defmodule Hueworks.Lights.ManualControl do
     end
   end
 
-  # The target lights by their own Area, in the order the Areas first appear, each split
-  # into the lights the Area's active scene covers and the rest (all of them when no scene
-  # is active). IDs without a row or an Area are left out; `skipped?` says some were.
+  # Group by the members' own Areas, in first-appearance order.
   defp partition_by_area(light_ids) do
     ids = light_ids |> Enum.filter(&is_integer/1) |> Enum.uniq()
     areas = light_areas(ids)
     placed = Enum.filter(ids, &is_integer(Map.get(areas, &1)))
-    skipped? = length(placed) < length(ids)
 
     cond do
       ids == [] ->
@@ -160,9 +185,6 @@ defmodule Hueworks.Lights.ManualControl do
         placed
         |> Enum.group_by(&Map.fetch!(areas, &1))
         |> Enum.sort_by(fn {_area_id, [first | _]} -> Enum.find_index(placed, &(&1 == first)) end)
-        |> Enum.map(fn {area_id, area_light_ids} ->
-          area_id |> split_covered(area_light_ids) |> Map.put(:skipped?, skipped?)
-        end)
         |> then(&{:ok, &1})
     end
   end
@@ -174,9 +196,9 @@ defmodule Hueworks.Lights.ManualControl do
     |> Map.new()
   end
 
-  defp split_covered(area_id, light_ids) do
+  defp split_covered(area_id, light_ids, active) do
     {covered, uncovered} =
-      case ActiveScenes.get_for_area(area_id) do
+      case active do
         nil ->
           {[], light_ids}
 
@@ -190,7 +212,7 @@ defmodule Hueworks.Lights.ManualControl do
           Enum.split_with(light_ids, &MapSet.member?(scene_lights, &1))
       end
 
-    %{area_id: area_id, covered: covered, uncovered: uncovered}
+    %{area_id: area_id, active: active, covered: covered, uncovered: uncovered}
   end
 
   # A level update: lights outside an active scene take it as with no scene; covered lights
@@ -216,7 +238,7 @@ defmodule Hueworks.Lights.ManualControl do
         scene_power_on?(update, part.covered) ->
           trace = Keyword.get(opts, :trace) || power_trace(part.area_id, :on)
 
-          case recompute_scene_power(part.area_id, part.covered, :on, trace) do
+          case recompute_scene_power(part.active, part.covered, :on, trace) do
             {:ok, diff, _updated} -> [{:ok, diff}]
             other -> [other]
           end
@@ -232,15 +254,12 @@ defmodule Hueworks.Lights.ManualControl do
     light_ids
     |> Enum.map(&{&1, light_update(update, &1)})
     |> commit_light_updates(area_id, opts)
-    |> case do
-      {:ok, %{plan_diff: plan_diff}} -> {:ok, plan_diff}
-      other -> other
-    end
+    |> then(fn {:ok, %{plan_diff: diff}} -> {:ok, diff} end)
   end
 
   # The command is applied where it is allowed; it is refused only when every part refused
   # it. Any other error is returned as is.
-  defp merge_update_results(results) do
+  defp merge_results(results) do
     refused = {:error, :scene_active_manual_adjustment_not_allowed}
 
     cond do
@@ -273,51 +292,24 @@ defmodule Hueworks.Lights.ManualControl do
       else
         light_updates = Enum.map(part.uncovered, &{&1, power_update(power, &1)})
 
-        case commit_light_updates(light_updates, part.area_id, trace: trace) do
-          {:ok, _result} -> [{:ok, power_display_attrs(power, light_updates)}]
-          other -> [other]
-        end
+        {:ok, _result} = commit_light_updates(light_updates, part.area_id, trace: trace)
+        [{:ok, Map.new(light_updates)}]
       end
 
     scene =
       if part.covered == [] do
         []
       else
-        case recompute_scene_power(part.area_id, part.covered, power, trace) do
-          {:ok, _diff, updated} -> [{:ok, display_attrs(updated, part.covered)}]
-          other -> [other]
+        case recompute_scene_power(part.active, part.covered, power, trace) do
+          {:ok, _diff, updated} ->
+            [{:ok, Map.new(updated, fn {{:light, id}, attrs} -> {id, attrs} end)}]
+
+          other ->
+            [other]
         end
       end
 
-    # A light with no Area was not applied, so the group's card shows nothing optimistic.
-    skipped = if part.skipped?, do: [{:ok, %{}}], else: []
-
-    no_scene ++ scene ++ skipped
-  end
-
-  # One part's display attributes stand as they are. Several parts show what they agree on;
-  # a part (or a skipped light) that shows nothing makes the whole show nothing, so a group
-  # card never borrows the state of lights the command did not apply.
-  defp merge_power_results(results) do
-    case Enum.find(results, &match?({:error, _}, &1)) do
-      nil ->
-        attrs = Enum.map(results, fn {:ok, attrs} -> attrs end)
-
-        cond do
-          attrs == [] -> {:ok, %{}}
-          Enum.any?(attrs, &(&1 == %{})) -> {:ok, %{}}
-          true -> {:ok, Enum.reduce(attrs, &common_attrs/2)}
-        end
-
-      error ->
-        error
-    end
-  end
-
-  defp common_attrs(left, right) do
-    left
-    |> Enum.filter(fn {key, value} -> Map.get(right, key) == value end)
-    |> Map.new()
+    no_scene ++ scene
   end
 
   # Each per-Area commit carries its own trace with that Area's id: queue replacement and
@@ -365,8 +357,8 @@ defmodule Hueworks.Lights.ManualControl do
     )
   end
 
-  defp recompute_scene_power(area_id, light_ids, power, trace) do
-    Scenes.recompute_active_scene_lights(area_id, light_ids,
+  defp recompute_scene_power(active, light_ids, power, trace) do
+    ActiveScene.recompute_lights(active, light_ids,
       force_dispatch_light_ids: light_ids,
       group_candidate_light_ids: light_ids,
       power_override: power,
@@ -418,7 +410,7 @@ defmodule Hueworks.Lights.ManualControl do
   # entry point, as before.
   defp wakes?(update) do
     Map.get(update, :power, :on) == :on and
-      Enum.any?(@level_keys, &Map.has_key?(update, &1)) and
+      level_update?(update) and
       Map.get(update, :brightness) != 0
   end
 
@@ -439,34 +431,6 @@ defmodule Hueworks.Lights.ManualControl do
     if already_on?(light_id), do: %{power: :on}, else: ManualBaseline.power_on_state()
   end
 
-  defp power_display_attrs(:off, _light_updates), do: %{power: :off}
-
-  defp power_display_attrs(:on, light_updates) do
-    baseline = ManualBaseline.power_on_state()
-
-    if Enum.all?(light_updates, fn {_light_id, attrs} -> attrs == baseline end),
-      do: baseline,
-      else: %{power: :on}
-  end
-
-  # Every light the scene applied has an entry, changed or not. A light without
-  # one was held or is outside the scene, so it has no attrs and must not borrow
-  # another member's. Observed state then updates the members that did change.
-  defp display_attrs(updated, light_ids) do
-    if Enum.all?(light_ids, &Map.has_key?(updated, {:light, &1})) do
-      merged_updated_light_attrs(updated, light_ids)
-    else
-      %{}
-    end
-  end
-
-  defp merged_updated_light_attrs(updated, light_ids) do
-    light_ids
-    |> Enum.reduce(%{}, fn light_id, acc ->
-      Map.merge(acc, Map.get(updated, {:light, light_id}, %{}))
-    end)
-  end
-
   defp trace_transaction_id(%{trace_id: trace_id}) when is_binary(trace_id), do: trace_id
   defp trace_transaction_id(_trace), do: :manual_ui
 
@@ -479,19 +443,5 @@ defmodule Hueworks.Lights.ManualControl do
     }
   end
 
-  defp manual_adjustment_keys?(attrs) when is_map(attrs) do
-    Enum.any?(Map.keys(attrs), fn
-      :brightness -> true
-      "brightness" -> true
-      :kelvin -> true
-      "kelvin" -> true
-      :temperature -> true
-      "temperature" -> true
-      :x -> true
-      "x" -> true
-      :y -> true
-      "y" -> true
-      _ -> false
-    end)
-  end
+  defp level_update?(attrs), do: Enum.any?(@level_keys, &Map.has_key?(attrs, &1))
 end

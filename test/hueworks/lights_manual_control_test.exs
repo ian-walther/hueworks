@@ -82,7 +82,7 @@ defmodule Hueworks.LightsManualControlTest do
     }
 
     assert {:ok, _diff} =
-             ManualControl.apply_updates(area.id, [light.id], %{brightness: 55}, trace: trace)
+             ManualControl.apply_updates([light.id], %{brightness: 55}, trace: trace)
 
     assert %{events: events} = TraceBuffer.recent(trace_id: trace.trace_id)
     assert Enum.any?(events, &(&1.stage == :planned and &1.source == "api.light_control"))
@@ -121,7 +121,7 @@ defmodule Hueworks.LightsManualControlTest do
     _ = State.put(:light, light.id, %{power: :off})
 
     assert {:ok, %{power: :on, brightness: 100, kelvin: 3000}} =
-             ManualControl.apply_power_action(area.id, [light.id], :on)
+             ManualControl.apply_power_action([light.id], :on)
 
     wait_for_action_count(actions_agent, 2)
     drain_executor(executor_server)
@@ -176,7 +176,7 @@ defmodule Hueworks.LightsManualControlTest do
     _ = State.put(:light, light.id, %{power: :off})
 
     assert {:ok, %{power: :on, brightness: 100, kelvin: 3000}} =
-             ManualControl.apply_power_action(area.id, [light.id], :on)
+             ManualControl.apply_power_action([light.id], :on)
 
     _ = State.put(:light, light.id, %{power: :on, brightness: 100, kelvin: 3000})
 
@@ -286,7 +286,7 @@ defmodule Hueworks.LightsManualControlTest do
     end
 
     assert {:ok, _updated} =
-             ManualControl.apply_power_action(area.id, [ceiling.id], :on)
+             ManualControl.apply_power_action([ceiling.id], :on)
 
     wait_for_action_count(actions_agent, 1)
 
@@ -325,12 +325,12 @@ defmodule Hueworks.LightsManualControlTest do
     _ = State.put(:light, light.id, on_state)
 
     assert {:ok, %{power: :off}} =
-             ManualControl.apply_power_action(area.id, [light.id], :off)
+             ManualControl.apply_power_action([light.id], :off)
 
     wait_for_action_count(actions_agent, 1)
 
     assert {:ok, %{power: :on}} =
-             ManualControl.apply_power_action(area.id, [light.id], :on)
+             ManualControl.apply_power_action([light.id], :on)
 
     wait_for_action_count(actions_agent, 2)
 
@@ -372,7 +372,7 @@ defmodule Hueworks.LightsManualControlTest do
     {:ok, _} = Hueworks.ActiveScenes.set_active(scene)
 
     assert {:error, :scene_active_manual_adjustment_not_allowed} =
-             ManualControl.apply_updates(area.id, [light.id], %{brightness: 40})
+             ManualControl.apply_updates([light.id], %{brightness: 40})
   end
 
   test "manual power updates remain eligible during circadian deferral" do
@@ -401,7 +401,7 @@ defmodule Hueworks.LightsManualControlTest do
     {:ok, _} = Hueworks.ActiveScenes.set_active(scene, circadian_resume_at: resume_at)
     _ = DesiredState.put(:light, light.id, %{power: :on})
 
-    assert {:ok, diff} = ManualControl.apply_updates(area.id, [light.id], %{power: :off})
+    assert {:ok, diff} = ManualControl.apply_updates([light.id], %{power: :off})
     assert diff[{:light, light.id}] == %{power: :off}
     assert DesiredState.get(:light, light.id) == %{power: :off}
     assert Hueworks.ActiveScenes.get_for_area(area.id).circadian_resume_at == resume_at
@@ -462,7 +462,7 @@ defmodule Hueworks.LightsManualControlTest do
     _ = State.put(:light, manual_light.id, %{power: :off})
 
     assert {:ok, _diff} =
-             ManualControl.apply_updates(manual_area.id, [manual_light.id], %{power: :on})
+             ManualControl.apply_updates([manual_light.id], %{power: :on})
 
     assert queued_targets(executor_server, bridge.id) |> Enum.member?({:light, queued_light.id})
   end
@@ -540,7 +540,7 @@ defmodule Hueworks.LightsManualControlTest do
       DesiredState.put(:light, lamp.id, %{power: :off})
 
       capture_log(fn ->
-        assert {:ok, %{}} == ManualControl.apply_power_action(context.area.id, [lamp.id], :on)
+        assert {:ok, %{}} == ManualControl.apply_power_action([lamp.id], :on)
       end)
 
       assert DesiredState.get(:light, lamp.id) == %{power: :off}
@@ -561,7 +561,6 @@ defmodule Hueworks.LightsManualControlTest do
       capture_log(fn ->
         assert {:ok, %{}} ==
                  ManualControl.apply_power_action(
-                   context.area.id,
                    [held_lamp.id, manual_lamp.id],
                    :on
                  )
@@ -582,7 +581,7 @@ defmodule Hueworks.LightsManualControlTest do
       activate_scene(context, [{"Manual", [in_scene], context.manual}])
 
       assert {:ok, ManualBaseline.power_on_state()} ==
-               ManualControl.apply_power_action(context.area.id, [outside.id], :on)
+               ManualControl.apply_power_action([outside.id], :on)
     end
 
     test "an accepted on still reports the scene's attrs", context do
@@ -591,7 +590,7 @@ defmodule Hueworks.LightsManualControlTest do
       DesiredState.put(:light, lamp.id, %{power: :off})
 
       assert {:ok, %{power: :on, brightness: 80, kelvin: 3000}} ==
-               ManualControl.apply_power_action(context.area.id, [lamp.id], :on)
+               ManualControl.apply_power_action([lamp.id], :on)
     end
 
     test "an on that changes nothing still reports the scene's attrs", context do
@@ -600,7 +599,7 @@ defmodule Hueworks.LightsManualControlTest do
       DesiredState.put(:light, lamp.id, %{power: :on, brightness: 80, kelvin: 3000})
 
       assert {:ok, %{power: :on, brightness: 80, kelvin: 3000}} ==
-               ManualControl.apply_power_action(context.area.id, [lamp.id], :on)
+               ManualControl.apply_power_action([lamp.id], :on)
     end
 
     test "an accepted selection still reports merged attrs", context do
@@ -609,7 +608,7 @@ defmodule Hueworks.LightsManualControlTest do
       activate_scene(context, [{"Manual", [first, second], context.manual}])
 
       assert {:ok, %{power: :on, brightness: 80, kelvin: 3000}} ==
-               ManualControl.apply_power_action(context.area.id, [first.id, second.id], :on)
+               ManualControl.apply_power_action([first.id, second.id], :on)
     end
 
     test "an on with a level is refused when every target is already on", context do
@@ -618,7 +617,7 @@ defmodule Hueworks.LightsManualControlTest do
       DesiredState.put(:light, lamp.id, %{power: :on, brightness: 80, kelvin: 3000})
 
       assert {:error, :scene_active_manual_adjustment_not_allowed} =
-               ManualControl.apply_updates(context.area.id, [lamp.id], %{
+               ManualControl.apply_updates([lamp.id], %{
                  power: :on,
                  brightness: 40
                })
@@ -633,7 +632,7 @@ defmodule Hueworks.LightsManualControlTest do
 
       capture_log(fn ->
         assert {:ok, %{power: :off}} ==
-                 ManualControl.apply_power_action(context.area.id, [lamp.id], :off)
+                 ManualControl.apply_power_action([lamp.id], :off)
       end)
 
       assert DesiredState.get(:light, lamp.id) == %{power: :off}
@@ -662,7 +661,7 @@ defmodule Hueworks.LightsManualControlTest do
       })
 
     assert {:ok, ManualBaseline.power_on_state()} ==
-             ManualControl.apply_power_action(area.id, [light.id], :on)
+             ManualControl.apply_power_action([light.id], :on)
   end
 
   defp drain_executor(server, attempts \\ 5)

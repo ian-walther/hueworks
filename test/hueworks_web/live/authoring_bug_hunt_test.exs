@@ -376,7 +376,7 @@ defmodule HueworksWeb.AuthoringBugHuntTest do
 
       # The Den has no active scene, so a manual change to the lamp is allowed and dispatched.
       manual = %{power: :on, brightness: 30, kelvin: 2700}
-      assert {:ok, _diff} = ManualControl.apply_updates(den.id, [mover.id], manual)
+      assert {:ok, _diff} = ManualControl.apply_updates([mover.id], manual)
       drain_executor(server)
       mover_id = mover.id
       assert [{:light, ^mover_id, ^manual}] = take_actions(agent)
@@ -403,10 +403,9 @@ defmodule HueworksWeb.AuthoringBugHuntTest do
     test "a later manual temperature change keeps the brightness the light has", %{
       agent: agent,
       server: server,
-      den: den,
       mover: mover
     } do
-      assert {:ok, _diff} = ManualControl.apply_updates(den.id, [mover.id], %{kelvin: 2500})
+      assert {:ok, _diff} = ManualControl.apply_updates([mover.id], %{kelvin: 2500})
       drain_executor(server)
 
       mover_id = mover.id

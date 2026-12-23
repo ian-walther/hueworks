@@ -18,15 +18,6 @@ defmodule Hueworks.PresenceInputs do
   alias Hueworks.HomeAssistant.Export, as: HomeAssistantExport
   alias Hueworks.Schemas.{Area, PresenceInput, Scene, SceneComponent, SceneComponentLight}
 
-  def list_for_area(area_id) when is_integer(area_id) do
-    Repo.all(
-      from(pi in PresenceInput,
-        where: pi.area_id == ^area_id,
-        order_by: [asc: pi.name]
-      )
-    )
-  end
-
   def get_input(id) when is_integer(id), do: Repo.get(PresenceInput, id)
   def get_input(id) when is_binary(id), do: id |> Hueworks.Util.parse_id() |> get_input()
   def get_input(_id), do: nil
@@ -139,11 +130,11 @@ defmodule Hueworks.PresenceInputs do
   end
 
   defp refresh_area_active_scene(%PresenceInput{area_id: area_id, id: input_id}) do
-    case Hueworks.ActiveScenes.get_for_area(area_id) do
-      %{scene_id: scene_id} ->
+    Hueworks.ActiveScenes.with_current(area_id, fn
+      %{scene_id: scene_id} = active ->
         light_ids = Scenes.active_scene_follow_presence_light_ids(scene_id, input_id)
 
-        case Scenes.recompute_active_scene_lights(area_id, light_ids,
+        case Scenes.Active.recompute_lights(active, light_ids,
                origin: :presence,
                group_candidate_light_ids: light_ids
              ) do
@@ -158,6 +149,6 @@ defmodule Hueworks.PresenceInputs do
 
       _ ->
         :ok
-    end
+    end)
   end
 end

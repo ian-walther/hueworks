@@ -89,7 +89,8 @@ defmodule Hueworks.Control.StateTest do
            }
   end
 
-  test "bootstrap does not return until bootstrap modules finish" do
+  test "physical refresh coalesces while a bootstrap is in flight" do
+    await_bootstrap()
     ref = make_ref()
 
     Application.put_env(
@@ -98,15 +99,17 @@ defmodule Hueworks.Control.StateTest do
       [{__MODULE__.BlockingBootstrapStub, {self(), ref}}]
     )
 
-    task = Task.async(fn -> State.bootstrap() end)
+    :ok = State.refresh()
 
     assert_receive {:bootstrap_started, ^ref, bootstrap_pid}, 100
-    refute Task.yield(task, 20)
+    :ok = State.refresh()
+    assert :sys.get_state(State).bootstrap_pid == bootstrap_pid
 
     send(bootstrap_pid, {:finish_bootstrap, ref})
 
-    assert :ok == Task.await(task, 100)
-    assert_receive {:bootstrap_finished, ^ref}, 100
+    assert_receive {:bootstrap_finished, ^ref}, 500
+    await_bootstrap()
+    refute_received {:bootstrap_started, ^ref, _}
   end
 
   test "put does not block while automatic bootstrap is running" do

@@ -126,6 +126,7 @@ defmodule Hueworks.Subscription.HomeAssistantEventStream.ConnectionTest do
       pending_subscriptions: [],
       lights: %{light.source_id => light},
       groups: %{},
+      groups_by_light: %{},
       group_members: %{}
     }
 
@@ -296,6 +297,7 @@ defmodule Hueworks.Subscription.HomeAssistantEventStream.ConnectionTest do
       pending_subscriptions: ["state_changed", "call_service"],
       lights: %{},
       groups: %{},
+      groups_by_light: %{},
       group_members: %{}
     }
 
@@ -670,6 +672,7 @@ defmodule Hueworks.Subscription.HomeAssistantEventStream.ConnectionTest do
       pending_subscriptions: [],
       lights: %{profiled.source_id => profiled, native.source_id => native},
       groups: %{group.source_id => group},
+      groups_by_light: %{profiled.id => [group.source_id], native.id => [group.source_id]},
       group_members: %{group.source_id => [profiled.id, native.id]}
     }
 
@@ -708,6 +711,7 @@ defmodule Hueworks.Subscription.HomeAssistantEventStream.ConnectionTest do
       pending_subscriptions: ["state_changed", "call_service"],
       lights: %{},
       groups: %{},
+      groups_by_light: %{},
       group_members: %{}
     }
 
@@ -752,6 +756,7 @@ defmodule Hueworks.Subscription.HomeAssistantEventStream.ConnectionTest do
       pending_subscriptions: [],
       lights: %{},
       groups: %{},
+      groups_by_light: %{},
       group_members: %{}
     }
 
@@ -780,6 +785,7 @@ defmodule Hueworks.Subscription.HomeAssistantEventStream.ConnectionTest do
       pending_subscriptions: [],
       lights: %{},
       groups: %{},
+      groups_by_light: %{},
       group_members: %{},
       last_refresh_at: 0
     }

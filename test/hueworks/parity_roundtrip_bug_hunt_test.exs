@@ -292,7 +292,7 @@ defmodule Hueworks.ParityRoundtripBugHuntTest do
       lit = %{power: :on, brightness: 40, kelvin: 2200}
 
       entry_points = [
-        shared: fn light -> ManualControl.apply_power_action(ctx.area.id, [light.id], :on) end,
+        shared: fn light -> ManualControl.apply_power_action([light.id], :on) end,
         lights_page: fn light -> LightsLiveActions.dispatch("light", light.id, :on) end,
         home_assistant: fn light -> ha_command(light, ~s({"state":"ON"})) end,
         homekit: fn light -> homekit_write(light, on: true) end
@@ -314,7 +314,7 @@ defmodule Hueworks.ParityRoundtripBugHuntTest do
       light = insert_light!(ctx, "Color Lamp")
       seed(light, colored)
 
-      assert {:ok, _attrs} = ManualControl.apply_power_action(ctx.area.id, [light.id], :on)
+      assert {:ok, _attrs} = ManualControl.apply_power_action([light.id], :on)
 
       assert DesiredState.get(:light, light.id) == colored
     end
@@ -328,7 +328,7 @@ defmodule Hueworks.ParityRoundtripBugHuntTest do
       seed(off_light, %{power: :off})
 
       assert {:ok, _attrs} =
-               ManualControl.apply_power_action(ctx.area.id, [lit_light.id, off_light.id], :on)
+               ManualControl.apply_power_action([lit_light.id, off_light.id], :on)
 
       # Control: the member that was off comes on at the baseline, as today.
       assert DesiredState.get(:light, off_light.id) ==
@@ -346,7 +346,7 @@ defmodule Hueworks.ParityRoundtripBugHuntTest do
       update = %{power: :on, brightness: 60}
 
       entry_points = [
-        shared: fn light -> ManualControl.apply_updates(ctx.area.id, [light.id], update) end,
+        shared: fn light -> ManualControl.apply_updates([light.id], update) end,
         home_assistant: fn light -> ha_command(light, ~s({"state":"ON","brightness":60})) end,
         # Control: HomeKit already fills in the baseline.
         homekit: fn light -> homekit_write(light, on: true, brightness: 60) end
@@ -370,12 +370,12 @@ defmodule Hueworks.ParityRoundtripBugHuntTest do
       # Control: a light that is already on takes the temperature and keeps its brightness.
       lit_light = insert_light!(ctx, "Lit Lamp")
       seed(lit_light, %{power: :on, brightness: 40, kelvin: 2200})
-      assert {:ok, _diff} = ManualControl.apply_updates(ctx.area.id, [lit_light.id], update)
+      assert {:ok, _diff} = ManualControl.apply_updates([lit_light.id], update)
       assert DesiredState.get(:light, lit_light.id) == %{power: :on, brightness: 40, kelvin: 2700}
 
       off_light = insert_light!(ctx, "Off Lamp")
       switch_off(off_light)
-      assert {:ok, _diff} = ManualControl.apply_updates(ctx.area.id, [off_light.id], update)
+      assert {:ok, _diff} = ManualControl.apply_updates([off_light.id], update)
 
       %{brightness: baseline_brightness} = Hueworks.Control.ManualBaseline.on_state()
 
@@ -389,7 +389,7 @@ defmodule Hueworks.ParityRoundtripBugHuntTest do
       switch_off(light)
 
       assert {:ok, _diff} =
-               ManualControl.apply_updates(ctx.area.id, [light.id], %{power: :on, x: 0.6, y: 0.3})
+               ManualControl.apply_updates([light.id], %{power: :on, x: 0.6, y: 0.3})
 
       %{brightness: baseline_brightness} = Hueworks.Control.ManualBaseline.on_state()
 
@@ -517,7 +517,7 @@ defmodule Hueworks.ParityRoundtripBugHuntTest do
 
     {:ok, _diff, _updated} = Scenes.activate_scene(scene.id)
     light_ids = Enum.map(lights, & &1.id)
-    assert {:ok, _attrs} = ManualControl.apply_power_action(area.id, light_ids, :off)
+    assert {:ok, _attrs} = ManualControl.apply_power_action(light_ids, :off)
 
     for light <- lights do
       State.put(:light, light.id, %{power: :off, brightness: 50})

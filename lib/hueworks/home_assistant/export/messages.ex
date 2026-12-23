@@ -90,9 +90,7 @@ defmodule Hueworks.HomeAssistant.Export.Messages do
     State.light_state_payload(entity, state)
   end
 
-  def switch_state_payload(kind, id) when kind in [:light, :group] and is_integer(id) do
-    State.switch_state_payload(kind, id)
-  end
+  defdelegate observed_state(kind, entity), to: State
 
   def switch_state_payload(state) when is_map(state) do
     State.switch_state_payload(state)

@@ -82,7 +82,7 @@ defmodule Hueworks.ImportRuntimeRefreshTest do
     assert_receive {:bridge_runtime_refresh, _, %{state: :ready}}, 1_000
     assert_receive {:read, "http://unused.invalid/api/test-key/lights"}
     assert_receive {:read, "http://unused.invalid/api/test-key/groups"}
-    assert %{lights_by_id: %{"1" => %{id: ^id}}} = :sys.get_state(connection)
+    assert %{lights: %{"1" => %{id: ^id}}} = :sys.get_state(connection)
     assert DesiredState.get(:light, id) == nil
 
     assert {:ok, %{physical_state: %{"power" => "on", "brightness" => 100}}} =
@@ -159,9 +159,9 @@ defmodule Hueworks.ImportRuntimeRefreshTest do
     before = DesiredState.snapshot([{:light, old.id}, {:light, added.id}])
 
     stream_state = :sys.get_state(connection)
-    assert Enum.sort(stream_state.group_lights[group.id]) == Enum.sort([old.id, added.id])
-    assert Map.has_key?(stream_state.lights_by_id, "2")
-    assert stream_state.group_light_ids[added.id] == [group.id]
+    assert Enum.sort(stream_state.group_members[group.source_id]) == Enum.sort([old.id, added.id])
+    assert Map.has_key?(stream_state.lights, "2")
+    assert stream_state.groups_by_light[added.id] == [group.source_id]
 
     grouped_event = %{
       "type" => "grouped_light",
@@ -196,7 +196,17 @@ defmodule Hueworks.ImportRuntimeRefreshTest do
     })
 
     assert State.get(:light, added.id).brightness == 45
-    assert State.get(:group, group.id).brightness < 100
+
+    assert {:ok,
+            %{
+              physical_state: %{"brightness" => 100},
+              bridge_reported_state: %{"brightness" => 100},
+              member_derived_state: %{"brightness" => 73}
+            }} = Hueworks.Api.group(group.id)
+
+    send_event(connection, put_in(grouped_event, ["dimming", "brightness"], 70))
+    assert State.get(:group, group.id).brightness == 70
+    assert State.get(:light, added.id).brightness == 45
   end
 
   test "runtime failure is retryable without making a committed import fail", %{bridge: bridge} do
@@ -272,7 +282,7 @@ defmodule Hueworks.ImportRuntimeRefreshTest do
     assert_receive {:bridge_runtime_refresh, _, %{state: :ready}}, 1_000
     assert Repo.get!(Light, light.id).source_id == "1"
     assert Repo.aggregate(Light, :count) == 1
-    assert Map.keys(:sys.get_state(connection).lights_by_id) == ["1"]
+    assert Map.keys(:sys.get_state(connection).lights) == ["1"]
     assert %{brightness: 100, kelvin: 4000} = State.get(:light, light.id)
   end
 

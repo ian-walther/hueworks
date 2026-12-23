@@ -50,6 +50,7 @@ defmodule Hueworks.Control.CircadianPoller do
           Enum.reduce(active_scenes, {0, 0}, fn active, {applied, failed} ->
             case apply_isolated(active, now) do
               :applied -> {applied + 1, failed}
+              :skipped -> {applied, failed}
               :failed -> {applied, failed + 1}
             end
           end)
@@ -80,7 +81,11 @@ defmodule Hueworks.Control.CircadianPoller do
   end
 
   defp apply_isolated(active, now) do
-    apply_one(active, now)
+    # The list is a work queue, not an authorization to reapply the earlier scene.
+    ActiveScenes.with_current(active.area_id, fn
+      nil -> :skipped
+      current -> apply_one(current, now)
+    end)
   rescue
     exception ->
       Logger.error(
@@ -107,28 +112,13 @@ defmodule Hueworks.Control.CircadianPoller do
           started_at_ms: System.monotonic_time(:millisecond)
         }
 
-        case apply_active_scene(scene, active, now, trace) do
-          {:ok, diff, _updated} ->
-            DebugLogging.info(
-              "circadian_scene_apply result=ok area_id=#{scene.area_id} scene_id=#{scene.id} diff_size=#{map_size(diff)}"
-            )
+        {:ok, diff, _updated} = apply_active_scene(scene, active, now, trace)
 
-            :applied
+        DebugLogging.info(
+          "circadian_scene_apply result=ok area_id=#{scene.area_id} scene_id=#{scene.id} diff_size=#{map_size(diff)}"
+        )
 
-          {:error, reason} ->
-            Logger.warning(
-              "circadian_scene_apply result=error area_id=#{scene.area_id} scene_id=#{scene.id} reason=#{inspect(reason)}"
-            )
-
-            :failed
-
-          other ->
-            Logger.warning(
-              "circadian_scene_apply result=unexpected area_id=#{scene.area_id} scene_id=#{scene.id} value=#{inspect(other)}"
-            )
-
-            :failed
-        end
+        :applied
     end
   end
 
@@ -138,7 +128,7 @@ defmodule Hueworks.Control.CircadianPoller do
           Scenes.active_scene_rehydrate_needed?(scene.id) ->
         remaining_ms = ActiveScenes.remaining_circadian_deferral_ms(active_scene, now)
 
-        Scenes.apply_active_scene(scene, active_scene,
+        Scenes.Apply.apply_active_scene(scene, active_scene,
           preserve_power_latches: true,
           origin: :scene_activation,
           transition_policy: TransitionPolicy.new(remaining_ms, :none),
@@ -150,7 +140,7 @@ defmodule Hueworks.Control.CircadianPoller do
         {:ok, %{}, %{}}
 
       true ->
-        Scenes.apply_active_scene(scene, active_scene,
+        Scenes.Apply.apply_active_scene(scene, active_scene,
           preserve_power_latches: true,
           origin: :circadian,
           now: now,

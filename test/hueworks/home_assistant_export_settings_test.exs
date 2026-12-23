@@ -745,7 +745,7 @@ defmodule Hueworks.HomeAssistant.ExportSettingsTest do
       forced = insert_exported_light(context, :none)
       group = insert_exported_group(context, [free, forced])
       activate_manual_scene(context, [free, forced], %{forced.id => :force_off})
-      assert {:ok, _diff} = ManualControl.apply_power_action(context.area.id, [free.id], :off)
+      assert {:ok, _diff} = ManualControl.apply_power_action([free.id], :off)
       drain_published()
       topic = Messages.switch_state_topic(:group, group.id)
 

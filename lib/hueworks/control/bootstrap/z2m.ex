@@ -6,9 +6,7 @@ defmodule Hueworks.Control.Bootstrap.Z2M do
   require Logger
 
   alias Hueworks.Control.Bootstrap.Observations
-  alias Hueworks.Control.GroupState
   alias Hueworks.Control.Indexes
-  alias Hueworks.Control.State
   alias Hueworks.Control.StateParser
   alias Hueworks.Control.Z2MConfig
   alias Hueworks.Control.Z2MTopology
@@ -32,17 +30,12 @@ defmodule Hueworks.Control.Bootstrap.Z2M do
   end
 
   defp bootstrap_bridge(bridge) do
-    indexes = Z2MTopology.load_indexes(bridge.id)
+    indexes = Indexes.observation_indexes(bridge.id, :z2m)
 
-    observations = %{
-      bridge_id: bridge.id,
-      version: indexes.index_version,
-      lights: Observations.capture(:light, indexes.lights_by_source_id),
-      groups: Observations.capture(:group, indexes.groups_by_source_id)
-    }
+    snapshot = Observations.capture(indexes)
 
     entities =
-      Map.values(indexes.lights_by_source_id) ++ Map.values(indexes.groups_by_source_id)
+      Map.values(indexes.lights) ++ Map.values(indexes.groups)
 
     if entities == [] do
       :ok
@@ -69,15 +62,18 @@ defmodule Hueworks.Control.Bootstrap.Z2M do
              :ok <- await_connection(client_id),
              :ok <- await_subscription(config.base_topic),
              :ok <- request_entity_states(client_id, config.base_topic, entities) do
-          result =
+          snapshot =
             collect_updates(
-              observations,
+              snapshot,
               Z2MTopology.base_levels(config.base_topic),
-              MapSet.new(Enum.map(entities, & &1.source_id))
+              MapSet.new(entities, & &1.source_id)
             )
 
-          recompute_group_states(indexes)
-          result
+          unless Indexes.stale?(indexes, bridge.id) do
+            Observations.finish(snapshot)
+          end
+
+          :ok
         end
       after
         Supervisor.stop(supervisor)
@@ -141,94 +137,59 @@ defmodule Hueworks.Control.Bootstrap.Z2M do
 
   defp maybe_put_color_temp_request(payload, _entity), do: payload
 
-  defp collect_updates(indexes, base_levels, pending) do
+  defp collect_updates(snapshot, base_levels, pending) do
     deadline = System.monotonic_time(:millisecond) + @collect_timeout
-    do_collect(indexes, base_levels, pending, deadline)
+    do_collect(snapshot, base_levels, pending, deadline)
   end
 
-  defp do_collect(indexes, base_levels, pending, deadline) do
-    if MapSet.size(pending) == 0 do
-      :ok
-    else
-      remaining = max(0, deadline - System.monotonic_time(:millisecond))
+  defp do_collect(snapshot, base_levels, pending, deadline) do
+    remaining = max(0, deadline - System.monotonic_time(:millisecond))
 
-      if remaining == 0 do
-        collect_window_closed(pending)
-      else
+    cond do
+      MapSet.size(pending) == 0 ->
+        snapshot
+
+      remaining == 0 ->
+        collect_window_closed(pending, snapshot)
+
+      true ->
         receive do
           {:z2m_bootstrap_msg, topic_levels, payload} ->
-            with entity_source_id when is_binary(entity_source_id) <-
-                   Z2MTopology.entity_from_topic(topic_levels, base_levels),
-                 {:ok, decoded} <- Z2MTopology.decode_state_payload(payload) do
-              applied? = apply_entity_state(entity_source_id, decoded, indexes)
-
-              do_collect(
-                indexes,
-                base_levels,
-                if(applied?, do: MapSet.delete(pending, entity_source_id), else: pending),
-                deadline
-              )
+            with id when is_binary(id) <- Z2MTopology.entity_from_topic(topic_levels, base_levels),
+                 true <- MapSet.member?(pending, id),
+                 {:ok, decoded} <- Z2MTopology.decode_state_payload(payload),
+                 {:ok, updated} <- apply_observation(snapshot, id, decoded) do
+              do_collect(updated, base_levels, MapSet.delete(pending, id), deadline)
             else
-              _ -> do_collect(indexes, base_levels, pending, deadline)
+              _ -> do_collect(snapshot, base_levels, pending, deadline)
             end
         after
-          remaining ->
-            collect_window_closed(pending)
+          remaining -> collect_window_closed(pending, snapshot)
         end
-      end
     end
   end
 
   # A device that does not answer (switched off at the wall, out of range) leaves its
   # state unhydrated; it is not a refresh failure. Only connect, subscribe, and publish
   # failures fail the refresh.
-  defp collect_window_closed(pending) do
+  defp collect_window_closed(pending, snapshot) do
     Logger.info(
       "Z2M bootstrap collect window closed with #{MapSet.size(pending)} entities unanswered"
     )
 
-    :ok
+    snapshot
   end
 
-  defp apply_entity_state(entity_source_id, payload, indexes) do
-    if Indexes.version(indexes.bridge_id) == indexes.version do
-      apply_observation(entity_source_id, payload, indexes)
-    else
-      false
-    end
-  end
+  defp apply_observation(snapshot, id, payload) do
+    {entity, _version} = entry = snapshot.lights[id] || Map.fetch!(snapshot.groups, id)
 
-  defp apply_observation(entity_source_id, payload, indexes) do
-    case Map.get(indexes.lights, entity_source_id) do
-      {%Light{} = light, _version} = entry ->
-        update = StateParser.z2m_state(payload, light)
-        Observations.put(:light, entry, update)
-        update != %{}
-
-      nil ->
-        case Map.get(indexes.groups, entity_source_id) do
-          {%Group{} = group, _version} = entry ->
-            update = StateParser.z2m_state(payload, group)
-            Observations.put(:group, entry, update)
-            update != %{}
-
-          nil ->
-            false
-        end
-    end
-  end
-
-  defp recompute_group_states(indexes) do
-    Enum.each(Map.keys(indexes.group_member_lights), fn group_source_id ->
-      with %{id: group_id} <- Map.get(indexes.groups_by_source_id, group_source_id),
-           lights when is_list(lights) <- Map.get(indexes.group_member_lights, group_source_id),
-           derived when derived != %{} <-
-             lights |> Enum.map(& &1.id) |> GroupState.derive_from_light_ids() do
-        State.put(:group, group_id, derived)
-      else
-        _ -> :ok
+    with false <- Indexes.stale?(snapshot.indexes, entity.bridge_id),
+         attrs when map_size(attrs) > 0 <- StateParser.z2m_state(payload, entity) do
+      case entity do
+        %Light{} -> {:ok, Observations.light(snapshot, entry, attrs)}
+        %Group{} -> {:ok, Observations.group(snapshot, id, attrs)}
       end
-    end)
+    end
   end
 
   defp client_id(bridge_id), do: "hwz2mb#{bridge_id}_#{System.unique_integer([:positive])}"

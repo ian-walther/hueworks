@@ -43,6 +43,7 @@
       </div>
     </div>
 
+    <HueworksWeb.ConfigComponents.scene_assignments areas={@affected_areas} />
     <div class="hw-actions">
       <a class="hw-button hw-button-primary" href="/config/bridges">Return to bridges</a>
       <button class="hw-button" type="button" phx-click="import_configuration">Review again</button>
@@ -120,6 +121,9 @@
               <span class="hw-status-badge hw-status-badge-danger">Removed upstream</span>
               <h4><%= item.name %></h4>
               <p><%= item.type_label %> · <%= item.source_id %> · HueWorks area: <%= item.current_area %></p>
+              <p :if={item.type == :group and item.resolution != "delete"} class="hw-review-note">
+                Group controls will be unavailable until the bridge reports this group again and you reimport. Your settings are kept.
+              </p>
             </div>
             <div class="hw-review-decision">
               <label for={"resolution-#{item.type}-#{item.source_id}"}>HueWorks action</label>
@@ -182,9 +186,9 @@
           <div class="hw-review-rows">
             <article :for={item <- area.membership_warnings} class="hw-tile hw-review-row">
               <div class="hw-review-entity">
-                <span class="hw-status-badge hw-status-badge-warning">Membership kept</span>
+                <span class="hw-status-badge hw-status-badge-warning">Group unavailable</span>
                 <h4><%= item.name %></h4>
-                <p>HueWorks cannot safely refresh this group because these bridge members are unresolved:</p>
+                <p>Group controls will be unavailable until you resolve these members and reimport:</p>
                 <code><%= Enum.join(item.membership_warning.unresolved_source_ids, ", ") %></code>
               </div>
             </article>
@@ -244,7 +248,7 @@
         <div>
           <p class="hw-eyebrow">03 / Discovery</p>
           <h2>New On Bridge</h2>
-          <p>New entities are not imported unless you explicitly choose Import.</p>
+          <p>Groups include all their lights. Required lights start with individual controls hidden unless you enable them.</p>
         </div>
         <div class="hw-row-actions">
           <span class="hw-count"><%= @review.summary.new %></span>
@@ -280,11 +284,27 @@
               </span>
               <h4><%= item.bridge_name || item.name %></h4>
               <p><%= item.type_label %> · <%= item.source_id %> · Bridge area: <%= item.bridge_area %></p>
+              <p :if={item.required_by != []} class="hw-review-note">
+                Required by <%= Enum.join(item.required_by, ", ") %>.
+              </p>
+              <p :if={item.required_by != [] and item.status == :new and item.target_area_id in [nil, "unassigned"]} class="hw-review-note">
+                Choose an Area to control this light. Unassigned lights won't follow group commands or scenes.
+              </p>
+              <p :if={item.membership_warning} class="hw-review-note">
+                Cannot identify <%= Enum.join(item.membership_warning.unresolved_source_ids, ", ") %>.
+                This group cannot be imported until its members are resolved.
+              </p>
               <p :if={item.status == :duplicate} class="hw-review-note">
                 This Home Assistant entity appears to mirror a native entity. The safe default imports hidden bookkeeping for bridge topology.
               </p>
               <p :if={item.status == :ambiguous_identity and not is_nil(item.current)} class="hw-review-note">
-                HueWorks already has a <%= String.downcase(item.type_label) %> with this source ID but a different hardware identity. Keep separate changes nothing. Same <%= String.downcase(item.type_label) %> refreshes that <%= String.downcase(item.type_label) %> in place: it keeps its HueWorks settings and takes this bridge identity.
+                HueWorks already has a <%= String.downcase(item.type_label) %> with this source ID but a different hardware identity.
+                <%= if item.type == :group do %>
+                  Keep separate preserves the old group's settings but makes its controls unavailable until its identity is confirmed.
+                <% else %>
+                  Keep separate leaves the old light unchanged.
+                <% end %>
+                Same <%= String.downcase(item.type_label) %> keeps the HueWorks settings and accepts this bridge identity.
                 <%= if Map.get(item, :old_row_deletable?) do %>
                   Delete old <%= String.downcase(item.type_label) %> deletes that <%= String.downcase(item.type_label) %> and its HueWorks settings; the next reimport offers this bridge <%= String.downcase(item.type_label) %> as new.
                 <% end %>
@@ -293,7 +313,7 @@
                 More than one stored <%= String.downcase(item.type_label) %> has this hardware identity, so HueWorks keeps this <%= String.downcase(item.type_label) %> separate.
               </p>
             </div>
-            <div class="hw-review-decision">
+            <div :if={!item.membership_warning || item.status == :ambiguous_identity} class="hw-review-decision">
               <label for={"resolution-#{item.type}-#{item.source_id}"}>Import choice</label>
               <form
                 phx-change="set_entity_resolution"
@@ -304,13 +324,13 @@
                 <input type="hidden" name="source_id" value={item.source_id} />
                 <select id={"resolution-#{item.type}-#{item.source_id}"} class="hw-field-select" name="resolution">
                   <%= for {label, value} <- HueworksWeb.BridgeReimportLive.item_resolution_options(item) do %>
-                    <option value={value} selected={item.resolution == value}><%= label %></option>
+                    <option value={value} selected={item.resolution == value || (item.resolution == "import_hidden" && value == "do_not_import")}><%= label %></option>
                   <% end %>
                 </select>
               </form>
 
               <form
-                :if={item.resolution in ["import", "import_real"]}
+                :if={item.resolution in ["import", "import_real", "import_hidden"]}
                 phx-change="set_entity_area"
                 class="hw-destination-control"
                 data-type={if item.type == :light, do: "lights", else: "groups"}
@@ -354,7 +374,7 @@
           Import <%= @review.transaction.import %> · Disable <%= @review.transaction.disable %> · Delete <%= @review.transaction.delete %> · <%= @review.transaction.automatic_updates %> automatic updates
         </strong>
         <span :if={@review.transaction.membership_warnings > 0}>
-          <%= @review.transaction.membership_warnings %> membership warnings will keep current memberships.
+          <%= @review.transaction.membership_warnings %> groups will be unavailable until repaired.
         </span>
       </div>
       <button

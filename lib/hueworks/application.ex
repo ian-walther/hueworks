@@ -14,6 +14,7 @@ defmodule Hueworks.Application do
   def children(runtime_io_disabled \\ Hueworks.RuntimeIO.disabled?()) do
     safe_children = [
       Hueworks.Repo,
+      {Registry, keys: :unique, name: Hueworks.ActiveScenes.Locks},
       {Phoenix.PubSub, name: Hueworks.PubSub},
       Hueworks.Mqtt.ConnectionSupervisor,
       HueworksApp.Cache.Store,

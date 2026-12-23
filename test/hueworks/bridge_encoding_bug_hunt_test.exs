@@ -272,7 +272,7 @@ defmodule Hueworks.BridgeEncodingBugHuntDataTest do
 
     # Control: an ordinary calibration saved through the same form encodes and decodes.
     assert {:ok, calibrated} =
-             Editor.save("light", light.id, %{
+             Editor.save(light, %{
                "actual_min_kelvin" => "2700",
                "actual_max_kelvin" => "6500"
              })
@@ -281,7 +281,7 @@ defmodule Hueworks.BridgeEncodingBugHuntDataTest do
     assert %{power: :on, kelvin: _} = StateParser.z2m_state(echo, calibrated)
 
     # Rejecting the value at the context boundary is as good as tolerating it downstream.
-    case Editor.save("light", light.id, %{
+    case Editor.save(calibrated, %{
            "actual_min_kelvin" => "0",
            "actual_max_kelvin" => "6500"
          }) do

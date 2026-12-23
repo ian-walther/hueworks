@@ -34,18 +34,17 @@ defmodule Hueworks.Control.StateParser do
 
   def hue_event_state(_event), do: %{}
 
-  @spec hue_v1_state(state_map(), atom() | String.t()) :: state_map()
-  def hue_v1_state(resource, state_key) when is_map(resource) do
-    attrs = resource[state_key] || resource[to_string(state_key)] || %{}
+  @spec hue_v1_light_state(state_map()) :: state_map()
+  def hue_v1_light_state(resource) when is_map(resource) do
+    attrs = resource["state"] || resource[:state] || %{}
 
     %{}
     |> Map.merge(power_map(Map.get(attrs, "on", attrs[:on])))
     |> Map.merge(brightness_from_0_255(attrs["bri"] || attrs[:bri]))
-    |> Map.merge(kelvin_from_mired(attrs["ct"] || attrs[:ct]))
-    |> Map.merge(color_from_hue_v1_attrs(attrs))
+    |> Map.merge(hue_v1_color(attrs))
   end
 
-  def hue_v1_state(_resource, _state_key), do: %{}
+  def hue_v1_light_state(_resource), do: %{}
 
   @spec z2m_state(state_map(), entity_map()) :: state_map()
   def z2m_state(payload, entity) when is_map(payload) do
@@ -135,24 +134,22 @@ defmodule Hueworks.Control.StateParser do
 
   def color_from_hue_event(_event), do: %{}
 
-  @spec color_from_hue_v1_attrs(state_map()) :: state_map()
-  def color_from_hue_v1_attrs(attrs) when is_map(attrs) do
-    xy = hue_xy_from_v1_attrs(attrs)
-    color_mode = attrs["colormode"] || attrs[:colormode]
+  # A v1 snapshot retains both commands. Only the active mode describes output.
+  defp hue_v1_color(attrs) do
+    color =
+      case hue_xy_from_v1_attrs(attrs) do
+        nil -> %{}
+        xy -> xy_map(xy)
+      end
 
-    cond do
-      not is_tuple(xy) ->
-        %{}
+    white = kelvin_from_mired(attrs["ct"] || attrs[:ct])
 
-      color_mode in ["ct", :ct] ->
-        %{}
-
-      true ->
-        xy_map(xy)
+    case attrs["colormode"] || attrs[:colormode] do
+      mode when mode in ["ct", :ct] -> white
+      mode when mode in ["xy", "hs", :xy, :hs] -> color
+      _ -> Map.merge(white, color)
     end
   end
-
-  def color_from_hue_v1_attrs(_attrs), do: %{}
 
   @spec kelvin_from_mired(number() | term()) :: state_map()
   def kelvin_from_mired(mired) when is_number(mired) and mired > 0 do
@@ -182,7 +179,7 @@ defmodule Hueworks.Control.StateParser do
     case mode do
       # HA can include derived xy for native white and stale Kelvin for a color.
       "color_temp" -> native_white(reading, entity)
-      mode when mode in @ha_color_modes -> color_state(attrs, entity)
+      mode when mode in @ha_color_modes -> color_state(attrs, entity, :ha)
       _ -> inferred_color(attrs, entity, reading, :ha)
     end
   end
@@ -193,7 +190,7 @@ defmodule Hueworks.Control.StateParser do
 
     case mode do
       "color_temp" -> z2m_white(reading, entity, :native)
-      mode when mode in ["xy", "hs"] -> color_state(attrs, entity)
+      mode when mode in ["xy", "hs"] -> color_state(attrs, entity, :z2m)
       _ -> inferred_color(attrs, entity, reading, :z2m)
     end
   end
@@ -246,12 +243,12 @@ defmodule Hueworks.Control.StateParser do
     %{kelvin: Kelvin.map_extended_reported_floor(entity, k) || Kelvin.map_from_event(entity, k)}
   end
 
-  defp inferred_color(attrs, entity, nil, _source), do: color_state(attrs, entity)
+  defp inferred_color(attrs, entity, nil, source), do: color_state(attrs, entity, source)
 
   # With no mode, ordinary white can include a color approximation. Trust a
   # simulated white only below the crossover or in Z2M's boundary overlap.
   defp inferred_color(attrs, entity, {_, k} = reading, source) do
-    color = color_state(attrs, entity)
+    color = color_state(attrs, entity, source)
 
     cond do
       simulated?(color, entity, k, source) -> color
@@ -270,8 +267,8 @@ defmodule Hueworks.Control.StateParser do
 
   defp simulated?(_color, _entity, _k, _source), do: false
 
-  defp color_state(attrs, entity) do
-    case reported_color(attrs) do
+  defp color_state(attrs, entity, source) do
+    case reported_color(attrs, source) do
       {:xy, x, y} = report -> interpret_color({x, y}, entity, report)
       {:hs, h, s} = report -> interpret_color(Color.hs_to_xy(h, s), entity, report)
       nil -> %{}
@@ -287,11 +284,17 @@ defmodule Hueworks.Control.StateParser do
     end
   end
 
-  defp reported_color(attrs) do
+  defp reported_color(attrs, source) do
+    color = attrs["color"] || attrs[:color]
+
     pair(:xy, attrs["xy_color"] || attrs[:xy_color]) ||
       pair(:hs, attrs["hs_color"] || attrs[:hs_color]) ||
-      nested_xy(attrs["color"] || attrs[:color])
+      nested_xy(color) || nested_hs(source, color)
   end
+
+  defp nested_hs(:z2m, %{"hue" => hue, "saturation" => sat}), do: pair(:hs, [hue, sat])
+  defp nested_hs(:z2m, %{hue: hue, saturation: sat}), do: pair(:hs, [hue, sat])
+  defp nested_hs(_, _), do: nil
 
   defp pair(kind, [a, b]) when is_number(a) and is_number(b), do: {kind, a, b}
   defp pair(_, _), do: nil

@@ -37,6 +37,8 @@ It imports devices from Hue, Caseta, Home Assistant, and Zigbee2MQTT, links them
   - initial import review and apply
 - `/config/bridges/:id/reimport`
   - upstream change review and explicit resolutions
+  - selecting a group includes its member lights. New required lights you didn't select separately have individual controls hidden. Review their Area and enable individual controls if wanted.
+  - a group with unidentified members is skipped if new, or unavailable until repaired if already imported. Resolve the identity or fix the group on the bridge, then reimport.
 - `/config/bridges/:id/picos`
   - Pico list and per-device configuration
 - `/config/bridges/:id/external-scenes`
@@ -61,6 +63,8 @@ It imports devices from Hue, Caseta, Home Assistant, and Zigbee2MQTT, links them
 - `/areas/:area_id/scenes/new`
 - `/areas/:area_id/scenes/:id/edit`
   - scene builder and scene editing
+- `/areas/:area_id/scene-coverage`
+  - review missing assignments after import or from Areas. Copy a light's settings across scenes, adjust individual choices, or leave them for later. This copies the assignments once; later changes to group membership never edit a scene.
 - `/config/light-states/new/manual`
 - `/config/light-states/new/circadian`
 - `/config/light-states/:id/edit`
@@ -222,8 +226,9 @@ narrow write endpoints are:
 | `POST /api/v1/runtime/physical-state/refresh` | Start an asynchronous observed-state refresh. |
 
 Manual color input uses `{ "color": { "hue": 0..360, "saturation": 0..100 } }`.
-Brightness, temperature, and color remain unavailable while an Area scene is
-active, just as they are in the browser UI. Configuration, reimport, Pico
+Check the target's `capabilities` first. For example, when `supports_brightness`
+is false, use `power` instead of a dim command. An active scene owns levels and
+color on the lights it covers. Configuration, reimport, Pico
 configuration, credentials, and destructive operations are deliberately not
 available through the API.
 
@@ -232,7 +237,15 @@ Its results include exact-match and controllability metadata so MCP clients can
 resolve a name safely: a control action is appropriate only when
 `exact_controllable_match_count` is exactly `1` and the selected result is an
 exact, controllable match. Partial matches and ambiguous names require user
-confirmation.
+confirmation. A group needs a member placed in an Area, not necessarily an
+Area of its own. A group read exposes `physical_state` and
+`member_power_summary`. For power, brightness and color, HueWorks uses the
+last value the bridge reported for the group. It fills missing fields from
+the bulbs. If the bridge stops updating a field, it can differ from what
+the bulbs report. To investigate a disagreement, compare
+`bridge_reported_state` (fields reported directly by the bridge, last received at
+`bridge_reported_at`) with `member_derived_state` (calculated from the individual
+lights). A missing reading is null. A member update is never a new bridge report.
 
 The repository includes a local stdio MCP adapter in `mcp/`. It runs on the AI
 client machine, not inside the HueWorks Docker container:
@@ -329,7 +342,7 @@ HomeKit runtime:
 - `HUEWORKS_INSTANCE_NAME` (default: the build environment, `prod` for a release) names the instance. It is part of the MQTT client IDs and, when `HOMEKIT_DATA_PATH` is not set, of the HomeKit data path `data/homekit/<instance slug>`.
 - On first pairing, HueWorks initially exposes only the bridge accessory itself, then publishes exposed lights/groups/scenes shortly after pairing completes. This avoids Apple Home's initial add flow prompting for dumb prefilled child names.
 - If Apple Home and HueWorks get out of sync during pairing or testing, use Config > Integrations > HomeKit Bridge > Reset pairing to clear saved HomeKit controller pairings before adding the bridge again.
-- Light/group HomeKit export can expose entities as on/off switches or dimmable lights. In light mode, entities that support color also get hue and saturation, and entities that support temperature get color temperature. On/off and brightness control have been used against Apple Home on hardware; color, temperature, and identity survival across topology changes are implemented and tested but not yet verified on hardware. Level and color writes are refused for a light the HueWorks scene active in its area covers, except a brightness that switches such a light off (0) or on, which the scene applies at its own level. A light the active scene does not cover takes the written level as if no scene were active.
+- Light/group HomeKit export can expose entities as on/off switches or lights. In light mode, only dimmable entities get brightness controls. Entities that support color also get hue and saturation, and entities that support temperature get color temperature. On/off and brightness control have been used against Apple Home on hardware; color, temperature, and identity survival across topology changes are implemented and tested but not yet verified on hardware. Level and color writes are refused for a light the HueWorks scene active in its area covers, except a brightness that switches such a light off (0) or on, which the scene applies at its own level. A light the active scene does not cover takes the written level as if no scene were active.
 - A HomeKit bridge may carry at most 150 accessories, and the bridge itself is one of them. Config > Integrations warns when the exported lights, groups, and scenes would publish more; HueWorks still publishes all of them.
 - HomeKit accessory and characteristic IDs are persisted per entity, so adding, removing, or renaming an exposed entity, or a light or group gaining or losing color support, never renumbers anything else in Apple Home.
 - The HomeKit protocol library is an identity-only fork of `hap` vendored at `vendor/hap`; see `vendor/hap/FORK.md`.

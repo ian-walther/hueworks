@@ -436,6 +436,211 @@ defmodule HueworksWeb.BridgeSetupLiveTest do
   end
 
   test "confident Z2M placement assigns matching lights and groups", %{conn: conn} do
+    {view, z2m_bridge, destination} = suggested_z2m_import(conn)
+    html = render(view)
+
+    refute has_element?(view, "#supplemental-space-mappings")
+    assert html =~ "Matched through Home Assistant"
+
+    assert has_element?(
+             view,
+             ".hw-import-unassigned-row[data-type='groups'][data-source-id='Kitchen Group'] .hw-import-placement-evidence",
+             "2 of 2 members agree on Main Floor"
+           )
+
+    assert has_element?(
+             view,
+             "form[phx-change='set_entity_area'][data-source-id='Kitchen Group'] option[value='#{destination.id}'][selected]"
+           )
+
+    for source_id <- ["Kitchen Strip", "Kitchen Accent"] do
+      assert has_element?(
+               view,
+               "form[phx-change='set_entity_area'][data-type='lights'][data-source-id='#{source_id}'] option[value='#{destination.id}'][selected]"
+             )
+    end
+
+    view
+    |> element("button[phx-click='apply_materialization']")
+    |> render_click()
+
+    assert Repo.get_by!(Group, bridge_id: z2m_bridge.id, source_id: "Kitchen Group").area_id ==
+             destination.id
+
+    assert Repo.get_by!(Light, bridge_id: z2m_bridge.id, source_id: "Kitchen Strip").area_id ==
+             destination.id
+
+    assert Repo.get_by!(Light, bridge_id: z2m_bridge.id, source_id: "Kitchen Accent").area_id ==
+             destination.id
+
+    assert Hueworks.ExternalSpaces.mapped_area_id(
+             z2m_bridge,
+             "z2m_group",
+             "Kitchen Group"
+           ) == destination.id
+  end
+
+  test "clearing a suggested Z2M group and light overrides the saved HA destination", %{
+    conn: conn
+  } do
+    {view, bridge, destination} = suggested_z2m_import(conn)
+    render(view)
+
+    for source_id <- ["Kitchen Group", "Kitchen Strip"] do
+      selector = "form[phx-change='set_entity_area'][data-source-id='#{source_id}']"
+      assert has_element?(view, selector <> " option[value='#{destination.id}'][selected]")
+      view |> form(selector, %{target_area_id: ""}) |> render_change()
+      refute has_element?(view, selector <> " option[value='#{destination.id}'][selected]")
+    end
+
+    view |> element("button[phx-click='apply_materialization']") |> render_click()
+    assert Repo.get_by!(Group, bridge_id: bridge.id, source_id: "Kitchen Group").area_id == nil
+    assert Repo.get_by!(Light, bridge_id: bridge.id, source_id: "Kitchen Strip").area_id == nil
+
+    assert Repo.get_by!(Light, bridge_id: bridge.id, source_id: "Kitchen Accent").area_id ==
+             destination.id
+
+    assert Hueworks.ExternalSpaces.mapped_area_id(bridge, "z2m_group", "Kitchen Group") == nil
+  end
+
+  test "a required light keeps its destination and is released when the last group is unchecked",
+       %{conn: conn} do
+    {view, bridge, area} = suggested_z2m_import(conn)
+    render(view)
+    render_click(view, "toggle_light", %{"id" => "Kitchen Strip"})
+    assert render(view) =~ "Required by Kitchen Group"
+    render_click(view, "toggle_group", %{"id" => "Kitchen Group"})
+    refute render(view) =~ "Required by Kitchen Group"
+    render_click(view, "toggle_group", %{"id" => "Kitchen Group"})
+    render_click(view, "apply_materialization")
+    light = Repo.get_by!(Light, bridge_id: bridge.id, source_id: "Kitchen Strip")
+    assert light.area_id == area.id
+    refute light.enabled
+
+    incoming =
+      z2m_snapshot(
+        [z2m_light("Kitchen Strip", "0xaabb"), z2m_light("Extra", "0xccdd")],
+        [z2m_group("Kitchen Group", ["Kitchen Strip", "Extra"])]
+      )
+
+    Application.put_env(:hueworks, :import_pipeline_payload, incoming)
+    {:ok, view, _} = live(conn, "/config/bridges/#{bridge.id}/reimport")
+    assert render(view) =~ "Required by Kitchen Group"
+    assert has_element?(view, "#resolution-light-Extra option[selected]", "Group only")
+    assert has_element?(view, "#area-light-Extra")
+
+    render_change(view, "set_entity_area", %{
+      "type" => "lights",
+      "source_id" => "Extra",
+      "target_area_id" => to_string(area.id)
+    })
+
+    render_change(view, "set_entity_resolution", %{
+      "type" => "lights",
+      "source_id" => "Extra",
+      "resolution" => "import"
+    })
+
+    render_click(element(view, "#apply-reimport"))
+
+    assert %{enabled: true, area_id: id} =
+             Repo.get_by!(Light, bridge_id: bridge.id, source_id: "Extra")
+
+    assert id == area.id
+    refute Repo.get!(Light, light.id).enabled
+  end
+
+  test "keeping a missing group preserves settings but retires its controls", %{conn: conn} do
+    {view, bridge, _area} = suggested_z2m_import(conn)
+    render(view)
+    render_click(view, "apply_materialization")
+    group = Repo.get_by!(Group, bridge_id: bridge.id, source_id: "Kitchen Group")
+
+    incoming = z2m_snapshot([z2m_light("Kitchen Strip", "0xaabb")], [])
+    Application.put_env(:hueworks, :import_pipeline_payload, incoming)
+    {:ok, review, _} = live(conn, "/config/bridges/#{bridge.id}/reimport")
+    render(review)
+
+    assert has_element?(
+             review,
+             "#removed-from-bridge .hw-review-note",
+             "Group controls will be unavailable"
+           )
+
+    render_click(element(review, "#apply-reimport"))
+    assert Repo.reload!(group).area_id == group.area_id
+    {:ok, lights, _} = live(conn, "/lights")
+    assert has_element?(lights, "#group-#{group.id}", "Group unavailable")
+    refute has_element?(lights, "#group-#{group.id} [phx-click='toggle']")
+  end
+
+  test "broken membership is visible on the Lights page without offering stale controls", %{
+    conn: conn
+  } do
+    {view, bridge, _area} = suggested_z2m_import(conn)
+    render(view)
+    render_click(view, "apply_materialization")
+    group = Repo.get_by!(Group, bridge_id: bridge.id, source_id: "Kitchen Group")
+
+    broken =
+      z2m_snapshot(
+        [z2m_light("Kitchen Strip", "0xaabb")],
+        [z2m_group("Kitchen Group", ["Kitchen Strip", "unsupported"])]
+      )
+
+    Application.put_env(:hueworks, :import_pipeline_payload, broken)
+    {:ok, review, _} = live(conn, "/config/bridges/#{bridge.id}/reimport")
+    assert render(review) =~ "Group unavailable"
+    render_click(element(review, "#apply-reimport"))
+    {:ok, lights, _} = live(conn, "/lights")
+
+    assert has_element?(
+             lights,
+             "#group-#{group.id} a[href='/config/bridges/#{bridge.id}/reimport']",
+             "Review bridge"
+           )
+
+    refute has_element?(lights, "#group-#{group.id} [phx-click='toggle']")
+    {:ok, control, _} = live(conn, "/control")
+    refute has_element?(control, "button[phx-value-type='group'][phx-value-id='#{group.id}']")
+  end
+
+  test "import receipts link to derived scene gaps, including hidden required lights", %{
+    conn: conn
+  } do
+    {view, bridge, area} = suggested_z2m_import(conn)
+    {:ok, _} = Hueworks.Scenes.create_scene(%{name: "Day", area_id: area.id})
+    render(view)
+    render_click(view, "apply_materialization")
+    path = "/areas/#{area.id}/scene-coverage"
+    assert has_element?(view, "#initial-import-complete a[href='#{path}']")
+
+    incoming =
+      z2m_snapshot(
+        [z2m_light("Kitchen Strip", "0xaabb"), z2m_light("Extra", "0xccdd")],
+        [z2m_group("Kitchen Group", ["Kitchen Strip", "Extra"])]
+      )
+
+    Application.put_env(:hueworks, :import_pipeline_payload, incoming)
+    {:ok, view, _} = live(conn, "/config/bridges/#{bridge.id}/reimport")
+    render(view)
+
+    render_change(view, "set_entity_area", %{
+      "type" => "lights",
+      "source_id" => "Extra",
+      "target_area_id" => to_string(area.id)
+    })
+
+    render_click(element(view, "#apply-reimport"))
+    assert has_element?(view, "#reimport-complete a[href='#{path}']")
+    extra = Repo.get_by!(Light, bridge_id: bridge.id, source_id: "Extra")
+    refute extra.enabled
+    assert extra.area_id == area.id
+    {:ok, _, html} = live(conn, path)
+    assert html =~ "Extra"
+  end
+
+  defp suggested_z2m_import(conn) do
     destination = Repo.insert!(%Area{name: "Main Floor"})
 
     ha_bridge =
@@ -486,47 +691,7 @@ defmodule HueworksWeb.BridgeSetupLiveTest do
     Application.put_env(:hueworks, :import_pipeline_payload, normalized)
 
     {:ok, view, _html} = live(conn, "/config/bridges/#{z2m_bridge.id}/import")
-    html = render(view)
-
-    refute has_element?(view, "#supplemental-space-mappings")
-    assert html =~ "Matched through Home Assistant"
-
-    assert has_element?(
-             view,
-             ".hw-import-unassigned-row[data-type='groups'][data-source-id='Kitchen Group'] .hw-import-placement-evidence",
-             "2 of 2 members agree on Main Floor"
-           )
-
-    assert has_element?(
-             view,
-             "form[phx-change='set_entity_area'][data-source-id='Kitchen Group'] option[value='#{destination.id}'][selected]"
-           )
-
-    for source_id <- ["Kitchen Strip", "Kitchen Accent"] do
-      assert has_element?(
-               view,
-               "form[phx-change='set_entity_area'][data-type='lights'][data-source-id='#{source_id}'] option[value='#{destination.id}'][selected]"
-             )
-    end
-
-    view
-    |> element("button[phx-click='apply_materialization']")
-    |> render_click()
-
-    assert Repo.get_by!(Group, bridge_id: z2m_bridge.id, source_id: "Kitchen Group").area_id ==
-             destination.id
-
-    assert Repo.get_by!(Light, bridge_id: z2m_bridge.id, source_id: "Kitchen Strip").area_id ==
-             destination.id
-
-    assert Repo.get_by!(Light, bridge_id: z2m_bridge.id, source_id: "Kitchen Accent").area_id ==
-             destination.id
-
-    assert Hueworks.ExternalSpaces.mapped_area_id(
-             z2m_bridge,
-             "z2m_group",
-             "Kitchen Group"
-           ) == destination.id
+    {view, z2m_bridge, destination}
   end
 
   test "group rows show actionable HA placement evidence without no-evidence noise", %{conn: conn} do
@@ -1755,7 +1920,7 @@ defmodule HueworksWeb.BridgeSetupLiveTest do
            ]) == "changed-after-review"
   end
 
-  test "default reimport apply preserves existing entities and scene references when upstream omits them",
+  test "omitted entities retain their settings and scene references but not live membership",
        %{conn: conn} do
     bridge =
       %Bridge{}
@@ -1823,9 +1988,11 @@ defmodule HueworksWeb.BridgeSetupLiveTest do
     |> element("button[phx-click='apply_reimport']")
     |> render_click()
 
-    assert Repo.get(Light, light.id)
-    assert Repo.get(Group, group.id)
-    assert Repo.get(GroupLight, group_light.id)
+    assert Repo.reload!(light) == light
+    saved = Repo.reload!(group)
+    assert saved.area_id == area.id and saved.enabled
+    refute Repo.get(GroupLight, group_light.id)
+    refute Hueworks.Import.GroupCompleteness.complete?(saved.metadata)
     assert Repo.get(SceneComponentLight, scene_component_light.id)
   end
 

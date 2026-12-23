@@ -6,7 +6,7 @@ When this document and a planning backlog disagree, treat this document as the h
 
 ## Product Direction
 
-- HueWorks is the primary control core for lighting logic and optimization.
+- HueWorks' core value is turning intuitive per-light intent into efficient physical commands, especially for overlapping Zigbee groups. Preserve the planner's freedom to choose those commands. The hardware catalog and editing tools exist to give it accurate inputs.
 - External ecosystems such as Home Assistant and HomeKit are optional integration layers.
 - Integrations should enter HueWorks through normal control paths rather than bypassing HueWorks scene, desired-state, planner, or executor semantics.
 - For users who operate from Home Assistant or HomeKit, the integrated experience should preserve HueWorks' advantages: optimization, predictability, and explainability.
@@ -22,6 +22,7 @@ Rules:
 - Do not introduce a second long-lived target-state plane.
 - Do not let UI, Home Assistant, HomeKit, Pico, or scene code dispatch hardware actions directly when an existing desired-state path can represent the intent.
 - Manual-control exceptions should be explicit scene semantics, not hidden alternate state ownership.
+- Order scene activation, clearing, automatic updates and manual overrides per Area. Read the current owner inside that boundary and keep it through intent commit and enqueue, never through bridge I/O. Do not hold two Areas at once.
 
 ### Physical State Is Observation
 
@@ -35,10 +36,13 @@ Rules:
 
 ### Planner Owns Optimization
 
-The planner turns desired-vs-physical diffs and area topology into bridge actions.
+The planner turns desired-vs-physical diffs and Area topology into bridge actions. Its job is to reduce traffic without changing which physical lights receive which intent.
+
+For example, suppose the bridge offers groups **A+B**, **B+C**, and **A+B+C**. A scene wants A and B at 20% and C off. The planner can use **A+B** even if the author selected A and B separately. It cannot dim **B+C** or **A+B+C** and then try to correct C. If all three later need the same command, **A+B+C** can replace three individual calls. None of these decisions belongs in the saved scene.
 
 Rules:
 - Keep group-vs-light optimization below the desired-state boundary.
+- Plan across scene components. Two lights with the same effective target may share a command even if they were selected separately. Selecting a group in the editor neither forces that group at dispatch nor restricts the planner to it.
 - Keep bridge partitioning and capability-aware action selection below the desired-state boundary.
 - Do not push Zigbee, Hue, Caseta, Home Assistant, or HomeKit transport quirks into scene or UI code.
 - Favor pure planner inputs where practical: snapshot + desired diff + options -> actions.
@@ -99,6 +103,22 @@ Rules:
 - Use mapped decisions only as placement defaults for newly imported entities. Ignored and unresolved source spaces provide no placement evidence. A source rename, hierarchy change, decision edit, import, or reimport must not silently move existing lights or groups.
 - Keep bridge group membership as bridge-owned topology even when it diverges from HueWorks Area placement.
 
+### Keep The Hardware Catalog Complete
+
+Rules:
+- Importing a group requires all of its member lights, including members added later. A required new bulb not otherwise selected is included with individual controls hidden. Show its placement and let the user enable it. Preserve settings on existing lights. Unrelated entities remain optional.
+- Resolve each physical light once. A linked Home Assistant copy describes the source relationship; it must not become a second control target or make its native light disappear from group controls.
+- Never substitute the previous membership or a known subset for the bridge's current group. If a member is unsupported or ambiguous, skip a new group. For an existing group, retain its identity and settings but exclude it from control and optimization until repaired. Explain why, without blocking the rest of the import. An offline bulb is not a membership change.
+- Keeping a missing or conflicting group preserves the user's configuration, not permission to use its old bridge address. Retire its membership and ignore reports at that address until reimport confirms the group's identity.
+
+### Keep Scene Assignments Explicit
+
+Rules:
+- A scene assigns each relevant light in its Area to exactly one component, with its own power policy and optional Presence Input. A group in the editor is a selection shortcut, not a live subscription to its membership. A group chosen by the planner is never evidence of the author's selection.
+- Derive missing assignments from the same eligible lights used for scene application and the scene's saved assignments. Include individually disabled lights in enabled groups. A change in inventory, placement or eligibility can create gaps without a scene edit.
+- Guide the user through those gaps after import and from the Area. Catalog accuracy must not depend on finishing scene edits. Do not persist a second checklist, silently edit scenes on reimport, or make the runtime guess what a missing assignment means.
+- Let users review and apply assignments for a light across scenes. Copying another light's assignments produces ordinary independent component memberships, policies and Presence Input references, never ongoing inheritance. Preserve unrelated assignments and manual overrides.
+
 ### Persist Published Identity
 
 Externally published identity is durable data, not a formatting function.
@@ -150,16 +170,22 @@ Rules:
 - While a scene is active, manual `off` stays sticky within that active scene until a scene is activated. Activating a scene clears manual power overrides, and that includes activating the scene that is already active.
 - Scene changes and scene deactivation clear old manual power retention.
 - When no scene is active, manual `on` brings a light that is off to the centralized fallback baseline and leaves a light that is already on alone, and manual brightness/temperature/color changes are allowed. A level or color sent to a light that is off switches it on, taking what was not sent from the baseline; sent to a light that is already on, it changes only what was sent. "Already on" means the desired state says `power: :on`, or it says nothing about power and the observed state says on.
-- Each target light is commanded under its own Area, whatever Area the caller names (a group's members placed elsewhere follow their own Area's scene). Within an Area with an active scene, only the lights the scene covers follow it; a light it does not cover (one that joined the Area after the scene was last saved) takes the no-scene rules. A scene drives the lights in its Area that are in use and are not linked duplicates; a light is in use when it is enabled or is a member of at least one enabled group that is not a linked duplicate, so a disabled light in an enabled group is driven by the scene and switched by power sent through the group. A light no scene can drive (a linked duplicate, or a disabled light in no enabled, unlinked group) counts with the covered lights there: it stays in the scene's hands, so it does not unlock a group whose other placed members are covered, and the scene stores nothing for it.
+- Area power controls select the Area's current drivable lights. Group commands follow each member's own Area and active scene, regardless of the group's placement.
+- A scene drives the real lights in its Area that are enabled individually or through at least one usable, enabled, unlinked group. Hiding an individual control must not take that light out of the scene.
+- A newly placed, drivable light with no assignment yet follows no-scene rules. Offer the missing assignment for review rather than guessing from group membership.
+- Do not confuse a missing assignment with an ineligible light. Linked copies and disabled lights in no usable, enabled group do not receive scene intent and must not unlock manual adjustments for an otherwise scene-owned group.
 - UI controls, Pico controls, Home Assistant, HomeKit, and future manual entry points should share the same semantic path even when their target-selection UX differs.
 
-### Treat Groups As Optimization Projections
+### Separate Group Control From Observation
 
 Rules:
-- Groups are optimization units for command planning and dispatch.
+- A group command selects lights; an optimized group dispatch is one possible way to reach them. Neither defines a scene.
+- A buffered group write belongs to the members selected when it was accepted. Do not combine writes across a membership change or apply an old write to the replacement group.
 - A group may stand in for its members only where it would send each member the same command. Compare temperature commands at the transport’s wire precision, not just desired state, so per-entity extended-warm profiles and calibrations cannot be bypassed; keep using groups wherever the commands match. Before dispatch, check the original membership, completeness, and effective intent against the same snapshot used to send. Never expand stale recovery to newly joined members.
-- Member lights are the source of truth for observation.
-- A group's state is the bridge's group report, refreshed from member reports, with member-light state as the fallback when the bridge has not reported the group.
+- Verify convergence per light. Never copy a group observation onto members or sibling groups, or overwrite a bridge report with a calculation from members.
+- Present one group state across the UI, REST, HomeKit and MQTT. For every bridge, the last direct group reading wins for each field it supplies, regardless of whether a member reports before or after it. Use members only to fill gaps. Treat white temperature and XY as alternative representations of one color, not independent fields.
+- Keep the direct report and its timestamp separate from the member calculation for diagnostics. A member update must not refresh that timestamp. A last command (such as Hue v1 `action`) or an optimistic control response is not a reading. Do not infer a shared color when the members disagree.
+- Check snapshot freshness independently for each light and the direct group report. Project from canonical lights even across bridges. A member without a color reading cannot resolve a disagreement between those with readings.
 - Do not let group records become a second independent light-state model.
 - Do not model trigger-only bridge resources, such as Caseta programmed buttons, as controllable groups. Represent external scene triggers through their integration mapping instead.
 

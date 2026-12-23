@@ -80,6 +80,11 @@
             </button>
           </div>
 
+          <div :if={@coverage[area.id]} class="hw-callout hw-callout-warning hw-callout-block">
+            <strong><%= @coverage[area.id] %> missing scene <%= if @coverage[area.id] == 1, do: "assignment", else: "assignments" %></strong>
+            <p>Some lights aren't included in every scene.</p>
+            <a class="hw-button" href={"/areas/#{area.id}/scene-coverage"}>Review scene assignments</a>
+          </div>
           <div :if={area.scenes != []} class="hw-data-list">
             <div
               :for={scene <- sort_by_display_name(area.scenes)}

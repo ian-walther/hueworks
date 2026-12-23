@@ -3,7 +3,6 @@ defmodule Hueworks.PicosTest do
 
   alias Hueworks.ActiveScenes
   alias Hueworks.Picos
-  alias Hueworks.Picos.Actions.ActionConfig
   alias Phoenix.PubSub
   alias Hueworks.Scenes
   alias Hueworks.Control.{DesiredState, State}
@@ -34,42 +33,23 @@ defmodule Hueworks.PicosTest do
     |> Repo.insert!()
   end
 
-  test "button action config returns a typed runtime struct" do
-    assert %ActionConfig{
-             target_kind: :scene,
-             target_id: 12,
-             light_ids: [],
-             area_id: 5
-           } =
-             ActionConfig.from_map(%{
+  test "input bindings load directly into the persisted button type" do
+    assert %StoredActionConfig{target_kind: :scene, scene_id: 12, area_id: 5} =
+             StoredActionConfig.load(%{
                "target_kind" => "scene",
                "target_id" => "12",
                "area_id" => "5"
              })
 
-    assert %ActionConfig{
+    assert %StoredActionConfig{
              target_kind: :control_groups,
-             target_id: nil,
-             target_ids: ["group-9"],
-             light_ids: [1, 2],
-             area_id: nil
-           } =
-             ActionConfig.from_map(%{
-               target_kind: :control_groups,
-               target_ids: ["group-9"],
-               light_ids: ["1", 2, "bad"]
-             })
-
-    assert %ActionConfig{
-             target_kind: :control_groups,
-             target_id: nil,
              target_ids: ["group-1", "group-2"],
-             light_ids: [],
-             area_id: nil
+             light_ids: [1, 2]
            } =
-             ActionConfig.from_map(%{
+             StoredActionConfig.load(%{
                target_kind: :control_groups,
-               target_ids: ["group-1", "group-2", "group-1"]
+               target_ids: ["group-1", "group-2", "group-1"],
+               light_ids: ["1", 2, "bad"]
              })
   end
 

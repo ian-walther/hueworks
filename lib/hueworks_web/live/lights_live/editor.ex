@@ -169,16 +169,6 @@ defmodule HueworksWeb.LightsLive.Editor do
   defp profile_name(nil), do: "none"
   defp profile_name(profile), do: profile.name
 
-  def save(type, id, params) do
-    with {:ok, target} <- Entities.fetch(type, id) do
-      apply_update(type, target, normalize_attrs(params))
-    end
-  end
-
-  defp apply_update("light", light, attrs), do: Lights.update_settings(light, attrs)
-  defp apply_update("group", group, attrs), do: Groups.update_settings(group, attrs)
-  defp apply_update(_type, _target, _attrs), do: {:error, :invalid_type}
-
   defp link_targets("light", light), do: Lights.list_link_targets(light)
   defp link_targets(_type, _target), do: []
 
@@ -191,23 +181,23 @@ defmodule HueworksWeb.LightsLive.Editor do
   @edit_fields ~w(display_name canonical_light_id area_id actual_min_kelvin actual_max_kelvin
                   extended_warm_profile_id ha_export_mode homekit_export_mode enabled)a
 
-  # Omitted fields are untouched. Let Ecto distinguish blank calibration fields
-  # (clear the value) from malformed input (reject the edit).
-  defp normalize_attrs(params) do
-    attrs =
-      for field <- @edit_fields,
-          key = Atom.to_string(field),
-          Map.has_key?(params, key),
-          into: %{} do
-        {field, params[key]}
-      end
+  # Cast against the snapshot the user actually saw. Only real edits (including
+  # explicit clears) participate in conflict detection inside the write transaction.
+  def save(original, params) do
+    fields = Enum.filter(@edit_fields, &Map.has_key?(original, &1))
 
-    attrs
-    |> Map.replace_lazy(:area_id, &Util.parse_optional_integer/1)
-    |> Map.replace_lazy(:canonical_light_id, &Util.parse_optional_integer/1)
-    |> Map.replace_lazy(:ha_export_mode, &normalize_export_mode/1)
-    |> Map.replace_lazy(:homekit_export_mode, &normalize_export_mode/1)
-    |> Map.replace_lazy(:enabled, &Util.parse_optional_bool/1)
+    case Ecto.Changeset.cast(original, params, fields) do
+      %{valid?: true, changes: changes} ->
+        expected = Map.take(original, Map.keys(changes))
+
+        case original do
+          %Hueworks.Schemas.Light{} -> Lights.update_settings(original, changes, expected)
+          %Hueworks.Schemas.Group{} -> Groups.update_settings(original, changes, expected)
+        end
+
+      invalid ->
+        {:error, invalid}
+    end
   end
 
   defp normalize_export_mode(value) when value in ["none", "switch", "light"], do: value

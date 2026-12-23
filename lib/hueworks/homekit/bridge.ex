@@ -124,6 +124,8 @@ defmodule Hueworks.HomeKit.Bridge do
     {:noreply, notify_group(state, group)}
   end
 
+  def handle_info({:bridge_import_applied, _bridge_id}, state), do: {:noreply, rebuild(state)}
+
   def handle_info({event, _scene}, state) when event in [:scene_saved, :scene_deleted] do
     {:noreply, rebuild(state)}
   end
@@ -191,10 +193,6 @@ defmodule Hueworks.HomeKit.Bridge do
           |> start_hap(accessory_server, hash, pairing_shell?)
         end
     end
-  end
-
-  defp maybe_pairing_shell(%{accessories: []} = accessory_server, full_hash) do
-    {accessory_server, full_hash, false}
   end
 
   # Until pairing completes only the bridge accessory itself is published, so Apple Home's

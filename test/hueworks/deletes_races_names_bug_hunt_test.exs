@@ -190,7 +190,7 @@ defmodule Hueworks.DeletesRacesNamesBugHuntTest do
       {:ok, _diff, _updated} = Scenes.activate_scene(reading.id)
       drain(ctx)
 
-      assert {:ok, _attrs} = ManualControl.apply_power_action(area.id, [sconce.id], :off)
+      assert {:ok, _attrs} = ManualControl.apply_power_action([sconce.id], :off)
       drain(ctx)
       assert DesiredState.get(:light, sconce.id) == %{power: :off}
 
@@ -230,7 +230,7 @@ defmodule Hueworks.DeletesRacesNamesBugHuntTest do
       {:ok, _diff, _updated} = Scenes.activate_scene(scene.id)
       drain(ctx)
 
-      assert {:ok, _attrs} = ManualControl.apply_power_action(area.id, [sconce.id], :off)
+      assert {:ok, _attrs} = ManualControl.apply_power_action([sconce.id], :off)
       drain(ctx)
       assert ActiveScenes.get_for_area(area.id).power_overrides != %{}
 
@@ -376,7 +376,7 @@ defmodule Hueworks.DeletesRacesNamesBugHuntTest do
       drain(ctx)
 
       # Force On refuses the manual off: the light stays on, as designed.
-      assert {:ok, _attrs} = ManualControl.apply_power_action(area.id, [light.id], :off)
+      assert {:ok, _attrs} = ManualControl.apply_power_action([light.id], :off)
       drain(ctx)
       assert DesiredState.get(:light, light.id)[:power] == :on
 
@@ -424,7 +424,7 @@ defmodule Hueworks.DeletesRacesNamesBugHuntTest do
       {:ok, _diff, _updated} = Scenes.activate_scene(scene.id)
       drain(ctx)
 
-      ManualControl.apply_power_action(area.id, [forced.id, relaxed.id, outside.id], :off)
+      ManualControl.apply_power_action([forced.id, relaxed.id, outside.id], :off)
       drain(ctx)
 
       assert area.id |> ActiveScenes.get_for_area() |> ActiveScenes.power_overrides() ==

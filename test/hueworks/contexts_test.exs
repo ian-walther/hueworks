@@ -514,7 +514,7 @@ defmodule Hueworks.ContextsTest do
     assert group_id == group.id
   end
 
-  test "Bridges.delete_unchecked_entities only removes matching external ids and clears Caseta picos" do
+  test "leaving a Caseta import row unchecked does not remove its light or Pico" do
     bridge =
       insert_bridge(%{
         type: :caseta,
@@ -533,63 +533,21 @@ defmodule Hueworks.ContextsTest do
         area_id: area.id
       })
 
-    delete_light =
-      insert_light(bridge, %{
-        source: :caseta,
-        source_id: "delete-light",
-        external_id: "light.delete",
-        area_id: area.id
+    pico =
+      Repo.insert!(%Hueworks.Schemas.PicoDevice{
+        bridge_id: bridge.id,
+        area_id: area.id,
+        source_id: "device-1",
+        name: "Pico",
+        hardware_profile: "5_button",
+        metadata: %{}
       })
 
-    keep_group =
-      insert_group(bridge, %{
-        source: :caseta,
-        source_id: "keep-group",
-        external_id: "group.keep",
-        area_id: area.id
-      })
-
-    delete_group =
-      insert_group(bridge, %{
-        source: :caseta,
-        source_id: "delete-group",
-        external_id: "group.delete",
-        area_id: area.id
-      })
-
-    Repo.insert!(%GroupLight{group_id: keep_group.id, light_id: keep_light.id})
-    Repo.insert!(%GroupLight{group_id: delete_group.id, light_id: delete_light.id})
-
-    {:ok, scene} = Scenes.create_scene(%{name: "Selective Delete Scene", area_id: area.id})
-
-    {:ok, light_state} =
-      Scenes.create_manual_light_state("Selective Delete State", %{"brightness" => "40"})
-
-    {:ok, _} =
-      Scenes.replace_scene_components(scene, [
-        %{light_ids: [delete_light.id], light_state_id: light_state.id}
-      ])
-
-    Repo.insert!(%Hueworks.Schemas.PicoDevice{
-      bridge_id: bridge.id,
-      area_id: area.id,
-      source_id: "device-1",
-      name: "Pico",
-      hardware_profile: "5_button",
-      metadata: %{}
-    })
-
-    assert {:ok, :ok} =
-             Bridges.delete_unchecked_entities(bridge, ["light.delete"], ["group.delete"])
-
-    assert Repo.get!(Light, keep_light.id)
-    assert Repo.get!(Group, keep_group.id)
-    refute Repo.get(Light, delete_light.id)
-    refute Repo.get(Group, delete_group.id)
-    assert Repo.aggregate(Hueworks.Schemas.PicoDevice, :count) == 0
-    assert Repo.aggregate(Hueworks.Schemas.SceneComponentLight, :count) == 0
-
-    Process.sleep(50)
+    normalized = %{lights: [%{source: :caseta, source_id: "keep-light", name: "Updated"}]}
+    plan = %{lights: %{"keep-light" => %{"selected" => false}}}
+    assert :ok = Hueworks.Import.Materialize.materialize(bridge, normalized, plan)
+    assert Repo.reload!(keep_light) == keep_light
+    assert Repo.reload!(pico) == pico
   end
 
   test "Lights.update_link rejects non-root canonical targets and supports unlinking" do

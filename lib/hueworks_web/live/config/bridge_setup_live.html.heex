@@ -41,6 +41,7 @@
       <div class="hw-stat-tile"><strong><%= @completion_summary.unassigned %></strong><span>unassigned</span></div>
     </div>
 
+    <HueworksWeb.ConfigComponents.scene_assignments areas={@affected_areas} />
     <div :if={@completion_summary.unassigned > 0} class="hw-callout hw-callout-accent">
       <strong>Some imported entities are unassigned.</strong>
       Inspect Lights before creating scenes so every device lands in the intended HueWorks area.
@@ -93,7 +94,7 @@
       <div>
         <p class="hw-eyebrow">Initial composition</p>
         <h2>Select the bridge entities HueWorks should manage</h2>
-        <p>Areas can be created, merged into an existing HueWorks area, or skipped. Nothing is saved until you apply the import.</p>
+        <p>Importing a group includes all its lights. Uncheck a member to hide its individual controls, or uncheck the group too to leave it out. Nothing is saved until you apply the import.</p>
       </div>
       <div class="hw-row-actions">
         <button class="hw-button" type="button" phx-click="toggle_all" phx-value-action="check">
@@ -192,6 +193,7 @@
             area_id={area_id}
             entries={area_lights}
             plan={@plan}
+            requirements={@requirements}
           />
           <.import_entity_section
             title="Groups"
@@ -199,6 +201,7 @@
             area_id={area_id}
             entries={area_groups}
             plan={@plan}
+            requirements={@requirements}
           />
         </div>
       </article>
@@ -231,6 +234,7 @@
             type={:lights}
             entries={unassigned_lights}
             plan={@plan}
+            requirements={@requirements}
             areas={@areas}
             space_suggestions={@space_suggestions}
           />
@@ -239,6 +243,7 @@
             type={:groups}
             entries={unassigned_groups}
             plan={@plan}
+            requirements={@requirements}
             areas={@areas}
             space_suggestions={@space_suggestions}
           />

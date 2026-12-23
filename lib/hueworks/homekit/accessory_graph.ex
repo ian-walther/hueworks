@@ -194,8 +194,7 @@ defmodule Hueworks.HomeKit.AccessoryGraph do
     ])
   end
 
-  # Switch mode publishes On only. Light mode adds Brightness, plus Hue and Saturation
-  # when the entity supports color and Color Temperature when it supports temperature.
+  # Switch mode only publishes On. Light mode adds supported characteristics.
   defp lightbulb_service(kind, entity) do
     value_opts = [kind: kind, id: entity.id]
     light? = entity.homekit_export_mode == :light
@@ -205,7 +204,7 @@ defmodule Hueworks.HomeKit.AccessoryGraph do
     %LightBulbService{
       name: display_name(entity),
       on: source(value_opts, :on),
-      brightness: if(light?, do: source(value_opts, :brightness)),
+      brightness: if(light? and entity.supports_brightness, do: source(value_opts, :brightness)),
       hue: if(color?, do: source(value_opts, :hue)),
       saturation: if(color?, do: source(value_opts, :saturation)),
       color_temperature: if(temp?, do: source(value_opts, :color_temperature))
@@ -256,6 +255,7 @@ defmodule Hueworks.HomeKit.AccessoryGraph do
       aid: Map.fetch!(ids, serial_number(kind, entity.id)),
       name: display_name(entity),
       mode: entity.homekit_export_mode,
+      supports_brightness: entity.supports_brightness == true,
       supports_color: entity.supports_color == true,
       supports_temp: entity.supports_temp == true,
       area_id: entity.area_id

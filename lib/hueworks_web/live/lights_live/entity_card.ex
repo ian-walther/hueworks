@@ -16,6 +16,12 @@ defmodule HueworksWeb.LightsLive.EntityCard do
   # `area_name`, and `locked` (manual adjustment is read-only while a scene is active).
   @impl true
   def render(assigns) do
+    available =
+      assigns.target_type != :group or
+        Hueworks.Import.GroupCompleteness.complete?(assigns.entity.metadata)
+
+    assigns = assign(assigns, :available, available)
+
     ~H"""
     <article class="hw-card hw-entity-card" id={"#{@target_type}-#{@entity.id}"}>
       <div class="hw-entity-card-header">
@@ -48,7 +54,12 @@ defmodule HueworksWeb.LightsLive.EntityCard do
         </span>
       </div>
 
-      <div class="hw-entity-control-row">
+      <div :if={!@available} class="hw-callout hw-callout-warning hw-callout-block">
+        <strong>Group unavailable</strong>
+        <p>Check the group and its members on the bridge, then reimport to restore controls.</p>
+        <a class="hw-button" href={"/config/bridges/#{@entity.bridge_id}/reimport"}>Review bridge</a>
+      </div>
+      <div :if={@available} class="hw-entity-control-row">
         <button
           class={"hw-button #{if Map.get(@state, :power, :off) in [:on, "on", true], do: "hw-button-on", else: "hw-button-off"}"}
           phx-click="toggle"

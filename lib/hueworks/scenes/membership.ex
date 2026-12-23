@@ -17,7 +17,7 @@ defmodule Hueworks.Scenes.Membership do
   import Ecto.Query, only: [from: 2]
 
   alias Hueworks.Repo
-  alias Hueworks.Schemas.{Group, GroupLight, Light}
+  alias Hueworks.Schemas.Light
 
   @doc """
   Whether a scene in `scene_area_id` applies to `light`. `in_use_ids` is the answer of
@@ -57,12 +57,8 @@ defmodule Hueworks.Scenes.Membership do
       where:
         l.enabled == true or
           exists(
-            from(gl in GroupLight,
-              join: g in Group,
-              on: g.id == gl.group_id,
-              where:
-                gl.light_id == parent_as(:light).id and g.enabled == true and
-                  is_nil(g.canonical_group_id),
+            from([group: g, target: target] in Hueworks.Groups.control_members(),
+              where: target.id == parent_as(:light).id and g.enabled == true,
               select: 1
             )
           )

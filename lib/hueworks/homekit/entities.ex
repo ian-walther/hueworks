@@ -44,8 +44,6 @@ defmodule Hueworks.HomeKit.Entities do
 
   defdelegate fetch_entity(kind, id), to: ControlTargets
 
-  defdelegate control_target(kind, id), to: ControlTargets
-
   def fetch_scene(id) when is_integer(id) do
     Repo.get(Scene, id)
     |> Repo.preload(:area)

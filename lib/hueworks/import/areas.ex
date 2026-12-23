@@ -9,6 +9,14 @@ defmodule Hueworks.Import.Areas do
   alias Hueworks.Schemas.{Area, Name}
   alias Hueworks.Util
 
+  def upsert_all(areas, plan) do
+    for area <- areas,
+        id = Normalize.entity_source_id(area),
+        area_id = upsert(area, Normalize.fetch(plan, id) || %{}),
+        into: %{},
+        do: {id, area_id}
+  end
+
   def upsert(area, plan) do
     case Normalize.fetch(plan, :action) || "create" do
       "skip" ->
@@ -64,32 +72,5 @@ defmodule Hueworks.Import.Areas do
     )
     |> Repo.one()
     |> Kernel.||(Areas.get_area_by_name(stored_name))
-  end
-
-  def target_id_for(entry, area_map, plan_map) do
-    source_id =
-      entry
-      |> Normalize.fetch(:source_id)
-      |> Normalize.normalize_source_id()
-
-    plan_entry = if is_binary(source_id), do: Normalize.fetch(plan_map, source_id), else: nil
-
-    case Normalize.fetch(plan_entry, :target_area_id) do
-      "unassigned" ->
-        nil
-
-      target_area_id ->
-        case Util.parse_optional_integer(target_area_id) do
-          id when is_integer(id) -> id
-          _ -> bridge_area_id(entry, area_map)
-        end
-    end
-  end
-
-  defp bridge_area_id(entry, area_map) do
-    entry
-    |> Normalize.fetch(:area_source_id)
-    |> Normalize.normalize_source_id()
-    |> then(&Map.get(area_map, &1))
   end
 end

@@ -65,64 +65,65 @@ defmodule Hueworks.Import.SpaceMappings do
     end
   end
 
-  def apply_plan_defaults(plan, normalized) when is_map(plan) and is_map(normalized) do
-    bridge = Normalize.fetch(normalized, :bridge) || %{}
-    bridge_id = Normalize.fetch(bridge, :id)
-    bridge_type = Normalize.fetch(bridge, :type)
+  def saved_placements(normalized) do
+    bridge_id = normalized |> Normalize.fetch(:bridge) |> Normalize.fetch(:id)
+    if is_integer(bridge_id), do: placement_ids(bridge_id), else: %{}
+  end
 
-    if is_integer(bridge_id) do
-      mappings = ExternalSpaces.mapping_ids_for_bridge(bridge_id)
-      ignored = ExternalSpaces.ignored_identities_for_bridge(bridge_id)
+  def apply_plan_defaults(plan, normalized) do
+    apply_plan_defaults(plan, normalized, saved_placements(normalized))
+  end
 
-      plan =
-        normalized
-        |> Normalize.fetch(:areas)
-        |> Kernel.||([])
-        |> Enum.reduce(plan, fn source_space, acc ->
-          source_id = Normalize.entity_source_id(source_space)
-          identity = SpaceIdentity.identity(source_space, bridge_type)
+  def apply_plan_defaults(plan, _normalized, mappings) when map_size(mappings) == 0, do: plan
 
-          case Map.get(mappings, identity) do
-            area_id when is_integer(area_id) ->
-              ReviewPlan.put_area(acc, source_id, %{
-                "action" => "merge",
-                "target_area_id" => Integer.to_string(area_id)
-              })
+  def apply_plan_defaults(plan, normalized, mappings) do
+    bridge_type = normalized |> Normalize.fetch(:bridge) |> Normalize.fetch(:type)
 
-            _ ->
-              if MapSet.member?(ignored, identity) do
-                ReviewPlan.put_area(acc, source_id, %{
-                  "action" => "skip",
-                  "target_area_id" => nil,
-                  "ignored" => true
-                })
-              else
-                acc
-              end
-          end
-        end)
-
+    plan =
       normalized
-      |> Normalize.external_spaces()
-      |> Enum.reduce(plan, fn space, acc ->
-        identity = identity(space, bridge_type)
+      |> Normalize.fetch(:areas)
+      |> Kernel.||([])
+      |> Enum.reduce(plan, fn source_space, acc ->
+        source_id = Normalize.entity_source_id(source_space)
+        identity = SpaceIdentity.identity(source_space, bridge_type)
 
         case Map.get(mappings, identity) do
           area_id when is_integer(area_id) ->
-            ReviewPlan.put_space_mapping(acc, key(identity), %{
-              "kind" => elem(identity, 0),
-              "external_id" => elem(identity, 1),
-              "action" => "map",
+            ReviewPlan.put_area(acc, source_id, %{
+              "action" => "merge",
               "target_area_id" => Integer.to_string(area_id)
             })
 
-          _ ->
+          :ignored ->
+            ReviewPlan.put_area(acc, source_id, %{
+              "action" => "skip",
+              "target_area_id" => nil,
+              "ignored" => true
+            })
+
+          nil ->
             acc
         end
       end)
-    else
-      plan
-    end
+
+    normalized
+    |> Normalize.external_spaces()
+    |> Enum.reduce(plan, fn space, acc ->
+      identity = identity(space, bridge_type)
+
+      case Map.get(mappings, identity) do
+        area_id when is_integer(area_id) ->
+          ReviewPlan.put_space_mapping(acc, key(identity), %{
+            "kind" => elem(identity, 0),
+            "external_id" => elem(identity, 1),
+            "action" => "map",
+            "target_area_id" => Integer.to_string(area_id)
+          })
+
+        _ ->
+          acc
+      end
+    end)
   end
 
   def apply_suggestions(plan, suggestions) when is_map(suggestions) do
@@ -266,7 +267,7 @@ defmodule Hueworks.Import.SpaceMappings do
   # The first mapped space among the entity's refs places it, except that an entity whose
   # own space is ignored gives no placement: the more specific choice wins over a broader
   # space (its Floor) that is mapped.
-  defp destination_from_mappings(entry, mapped_space_ids) do
+  def destination_from_mappings(entry, mapped_space_ids) do
     own_space_id = entry |> Normalize.fetch(:area_source_id) |> Normalize.normalize_source_id()
 
     entry

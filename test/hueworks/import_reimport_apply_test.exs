@@ -1,7 +1,7 @@
 defmodule Hueworks.ImportReimportApplyTest do
   use Hueworks.DataCase, async: false
 
-  alias Hueworks.Import.ReimportApply
+  alias Hueworks.Import.Materialize
   alias Hueworks.Repo
 
   alias Hueworks.Schemas.{
@@ -54,7 +54,7 @@ defmodule Hueworks.ImportReimportApplyTest do
       })
 
     assert :ok =
-             ReimportApply.apply(
+             Materialize.materialize(
                bridge,
                normalized(%{
                  lights: [
@@ -98,7 +98,7 @@ defmodule Hueworks.ImportReimportApplyTest do
     area = insert_area("Office")
 
     assert :ok =
-             ReimportApply.apply(
+             Materialize.materialize(
                bridge,
                normalized(%{
                  areas: [%{source_id: "area-office", name: "Office"}],
@@ -140,7 +140,7 @@ defmodule Hueworks.ImportReimportApplyTest do
     bridge = insert_bridge()
 
     assert :ok =
-             ReimportApply.apply(
+             Materialize.materialize(
                bridge,
                normalized(%{
                  areas: [%{source_id: "bridge-office", name: "Bridge Office"}],
@@ -193,7 +193,7 @@ defmodule Hueworks.ImportReimportApplyTest do
     area = insert_area("Office")
 
     assert :ok =
-             ReimportApply.apply(
+             Materialize.materialize(
                bridge,
                normalized(%{
                  lights: [
@@ -220,7 +220,7 @@ defmodule Hueworks.ImportReimportApplyTest do
     assert created.display_name == "Office Display"
 
     assert :ok =
-             ReimportApply.apply(
+             Materialize.materialize(
                bridge,
                normalized(%{
                  lights: [
@@ -257,7 +257,7 @@ defmodule Hueworks.ImportReimportApplyTest do
     Repo.insert!(%GroupLight{group_id: group.id, light_id: light_a.id})
 
     assert :ok =
-             ReimportApply.apply(
+             Materialize.materialize(
                bridge,
                normalized(%{
                  lights: [
@@ -297,7 +297,7 @@ defmodule Hueworks.ImportReimportApplyTest do
       })
 
     assert :ok =
-             ReimportApply.apply(
+             Materialize.materialize(
                bridge,
                normalized(%{}, :atom),
                %{lights: %{}, groups: %{}, areas: %{}}
@@ -311,7 +311,7 @@ defmodule Hueworks.ImportReimportApplyTest do
     light = insert_light(bridge, %{source_id: "light.delete", external_id: "delete-uid"})
 
     assert {:error, {:missing_expected_external_id, :light, "light.delete"}} =
-             ReimportApply.apply(
+             Materialize.materialize(
                bridge,
                normalized(%{}),
                %{
@@ -345,7 +345,7 @@ defmodule Hueworks.ImportReimportApplyTest do
       })
 
     assert :ok =
-             ReimportApply.apply(
+             Materialize.materialize(
                bridge,
                normalized(%{
                  lights: [
@@ -391,7 +391,7 @@ defmodule Hueworks.ImportReimportApplyTest do
     area = insert_area("Office")
 
     assert :ok =
-             ReimportApply.apply(
+             Materialize.materialize(
                bridge,
                normalized(%{
                  lights: [
@@ -460,7 +460,7 @@ defmodule Hueworks.ImportReimportApplyTest do
     bridge = insert_bridge()
 
     assert {:error, {:duplicate_classification_changed, :light, "light.drifted"}} =
-             ReimportApply.apply(
+             Materialize.materialize(
                bridge,
                normalized(%{
                  lights: [
@@ -491,7 +491,7 @@ defmodule Hueworks.ImportReimportApplyTest do
     group = insert_group(bridge, %{source_id: "group.delete", external_id: "current-group-uid"})
 
     assert {:error, {:stale_resolution, :light, "light.disable"}} =
-             ReimportApply.apply(
+             Materialize.materialize(
                bridge,
                normalized(%{}),
                %{
@@ -525,7 +525,7 @@ defmodule Hueworks.ImportReimportApplyTest do
     scene_component_light = insert_scene_component_light(light, area)
 
     assert :ok =
-             ReimportApply.apply(
+             Materialize.materialize(
                bridge,
                normalized(%{}),
                %{
@@ -545,15 +545,16 @@ defmodule Hueworks.ImportReimportApplyTest do
     refute Repo.get(SceneComponentLight, scene_component_light.id)
   end
 
-  test "post-commit effects are emitted only for destructive resolutions and cover every removal" do
+  test "only destructive resolutions send removal casts, before the committed topology refresh" do
     start_cast_receiver(Hueworks.HomeAssistant.Export, :ha_export)
     start_cast_receiver(Hueworks.HomeKit.Bridge, :homekit)
+    Phoenix.PubSub.subscribe(Hueworks.PubSub, Hueworks.DomainEvents.topic())
 
     bridge = insert_bridge()
     area = insert_area("Office")
 
     assert :ok =
-             ReimportApply.apply(
+             Materialize.materialize(
                bridge,
                normalized(%{
                  lights: [
@@ -574,6 +575,8 @@ defmodule Hueworks.ImportReimportApplyTest do
                }
              )
 
+    bridge_id = bridge.id
+    assert_receive {:bridge_import_applied, ^bridge_id}
     refute_receive {:cast, _label, _message}, 50
 
     disabled_light =
@@ -594,7 +597,7 @@ defmodule Hueworks.ImportReimportApplyTest do
     deleted_group_id = deleted_group.id
 
     assert :ok =
-             ReimportApply.apply(
+             Materialize.materialize(
                bridge,
                normalized(%{}),
                %{
@@ -626,8 +629,8 @@ defmodule Hueworks.ImportReimportApplyTest do
     assert_receive {:cast, :ha_export, {:remove_light, ^deleted_light_id}}
     assert_receive {:cast, :ha_export, {:remove_group, ^disabled_group_id}}
     assert_receive {:cast, :ha_export, {:remove_group, ^deleted_group_id}}
-    assert_receive {:cast, :ha_export, :reload}
-    assert_receive {:cast, :homekit, :reload}
+    # The two export subscribers now refresh from the same committed import event.
+    assert_receive {:bridge_import_applied, ^bridge_id}
     refute_receive {:cast, _label, _message}, 50
   end
 

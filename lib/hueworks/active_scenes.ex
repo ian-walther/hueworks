@@ -10,6 +10,18 @@ defmodule Hueworks.ActiveScenes do
 
   def topic, do: "active_scenes"
 
+  @doc """
+  Order intent for one Area, from reading its current owner through enqueue.
+  Call once per Area, never nested. The executor handles bridge I/O independently.
+  """
+  def with_area(area_id, fun) when is_integer(area_id) do
+    Registry.lock(__MODULE__.Locks, area_id, fun)
+  end
+
+  def with_current(area_id, fun) do
+    with_area(area_id, fn -> fun.(get_for_area(area_id)) end)
+  end
+
   def list_active_scenes do
     Repo.all(from(a in ActiveScene, select: a))
   end
@@ -62,30 +74,33 @@ defmodule Hueworks.ActiveScenes do
     end
   end
 
-  def clear_for_area(area_id) do
+  def clear_for_area(area_id), do: with_area(area_id, fn -> clear_locked(area_id) end)
+
+  @doc false
+  def clear_locked(area_id) do
     Repo.delete_all(from(a in ActiveScene, where: a.area_id == ^area_id))
     broadcast(area_id, nil)
     :ok
   end
 
   def deactivate_scene(scene_id) when is_integer(scene_id) do
-    area_ids =
-      Repo.all(from(a in ActiveScene, where: a.scene_id == ^scene_id, select: a.area_id))
+    case Repo.get(Scene, scene_id) do
+      nil ->
+        :ok
 
-    Repo.delete_all(from(a in ActiveScene, where: a.scene_id == ^scene_id))
-
-    Enum.each(area_ids, fn area_id ->
-      broadcast(area_id, nil)
-    end)
-
-    :ok
+      scene ->
+        with_current(scene.area_id, fn
+          %{scene_id: ^scene_id} -> clear_locked(scene.area_id)
+          _ -> :ok
+        end)
+    end
   end
 
-  def mark_applied(%ActiveScene{id: id}) do
+  def mark_applied(%ActiveScene{id: id, scene_id: scene_id}) do
     now = DateTime.utc_now()
 
     Repo.update_all(
-      from(a in ActiveScene, where: a.id == ^id),
+      from(a in ActiveScene, where: a.id == ^id and a.scene_id == ^scene_id),
       set: [last_applied_at: now, updated_at: now]
     )
 
@@ -116,28 +131,15 @@ defmodule Hueworks.ActiveScenes do
 
   def power_overrides(_active_scene), do: %{}
 
-  def merge_power_overrides(area_id, overrides)
-      when is_integer(area_id) and is_map(overrides) do
-    area_id
-    |> get_for_area()
-    |> case do
-      nil ->
-        {:error, :not_found}
+  # The caller holds the Area lock and has already read this activation.
+  def merge_power_overrides(%ActiveScene{} = active, overrides) do
+    merged = Map.merge(power_overrides(active), overrides)
+    stored = Map.new(merged, fn {id, power} -> {Integer.to_string(id), Atom.to_string(power)} end)
 
-      %ActiveScene{} = active_scene ->
-        merged_overrides =
-          active_scene
-          |> power_overrides()
-          |> Map.merge(normalize_power_overrides(overrides))
-          |> dump_power_overrides()
-
-        active_scene
-        |> ActiveScene.changeset(%{power_overrides: merged_overrides})
-        |> Repo.update()
-    end
+    active
+    |> ActiveScene.changeset(%{power_overrides: stored})
+    |> Repo.update()
   end
-
-  def merge_power_overrides(_area_id, _overrides), do: {:error, :invalid_args}
 
   defp broadcast(area_id, scene_id) when is_integer(area_id) do
     Phoenix.PubSub.broadcast(
@@ -161,14 +163,6 @@ defmodule Hueworks.ActiveScenes do
   end
 
   defp normalize_power_overrides(_overrides), do: %{}
-
-  defp dump_power_overrides(overrides) when is_map(overrides) do
-    overrides
-    |> normalize_power_overrides()
-    |> Enum.reduce(%{}, fn {light_id, power}, acc ->
-      Map.put(acc, Integer.to_string(light_id), Atom.to_string(power))
-    end)
-  end
 
   defp parse_light_id(light_id) when is_integer(light_id), do: light_id
 

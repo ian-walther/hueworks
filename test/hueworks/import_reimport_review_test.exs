@@ -101,7 +101,7 @@ defmodule Hueworks.Import.ReimportReviewTest do
            }
   end
 
-  test "reports unresolved group members and clears the warning when the new light is selected" do
+  test "a required bulb is included in the review even before enabling individual controls" do
     bridge = %Bridge{id: 10, type: :ha}
     area = %Area{id: 1, name: "Kitchen"}
 
@@ -164,16 +164,11 @@ defmodule Hueworks.Import.ReimportReviewTest do
     default_review =
       ReimportReview.build(bridge, normalized, reimport, default_plan, [], [group], [area])
 
-    assert default_review.summary.membership_warnings == 1
+    assert default_review.summary.membership_warnings == 0
+    assert default_review.transaction.import == 1
 
-    warning =
-      default_review.existing
-      |> hd()
-      |> Map.fetch!(:membership_warnings)
-      |> hd()
-      |> Map.fetch!(:membership_warning)
-
-    assert warning.unresolved_source_ids == ["light.new"]
+    assert [%{items: [%{required_by: ["Kitchen"], selected?: true, resolution: "import_hidden"}]}] =
+             default_review.new
 
     selected_plan = put_in(default_plan, [:lights, "light.new"], true)
 

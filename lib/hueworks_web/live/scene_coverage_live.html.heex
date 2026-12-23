@@ -1,0 +1,74 @@
+<HueworksWeb.PageComponents.page
+  flash={@flash}
+  eyebrow={Hueworks.Util.display_name(@area)}
+  title="Scene assignments"
+  subtitle="Choose how each light should behave in the scenes that don't include it yet."
+>
+  <:actions><a class="hw-button" href="/areas">Back to Areas</a></:actions>
+
+  <section :if={!@review.target} id="coverage-complete" class="hw-panel hw-panel-flow">
+    <h2>All caught up</h2>
+    <p>There are no missing scene assignments in this Area.</p>
+  </section>
+
+  <section :if={@review.target} class="hw-panel hw-panel-flow">
+    <header class="hw-form-grid">
+      <div>
+        <p class="hw-eyebrow"><%= length(@review.lights) %> <%= if length(@review.lights) == 1, do: "light", else: "lights" %> left to review</p>
+        <h2><%= Hueworks.Util.display_name(@review.target) %></h2>
+      </div>
+      <form :if={length(@review.lights) > 1} phx-change="select_light" class="hw-field-group">
+        <label class="hw-field-label" for="coverage-light">Review light</label>
+        <select id="coverage-light" name="light_id" class="hw-field-select">
+          <option :for={light <- @review.lights} value={light.id} selected={@review.target.id == light.id}>
+            <%= Hueworks.Util.display_name(light) %>
+          </option>
+        </select>
+      </form>
+    </header>
+
+    <p>Copy another light's settings once, then adjust the choices below. Existing assignments won't change.</p>
+    <form :if={@sources != []} phx-change="copy_from" class="hw-field-group">
+      <label for="coverage-source" class="hw-field-label">Use one light as a starting point</label>
+      <select class="hw-field-select" id="coverage-source" name="source_id">
+        <option value="" selected={is_nil(@source_id)}>Choose a light</option>
+        <option :for={{id, name} <- @sources} value={id} selected={@source_id == id}><%= name %></option>
+      </select>
+    </form>
+
+    <div class="hw-data-list">
+      <div :for={scene <- @review.scenes} class="hw-data-row">
+        <% options = for {id, _} <- @sources, option = @review.options[{scene.id, id}], do: {id, option} %>
+        <div class="hw-data-row-main">
+          <strong><%= Hueworks.Util.display_name(scene) %></strong>
+          <a class="hw-link-button" href={"/areas/#{@area.id}/scenes/#{scene.id}/edit"}>Edit scene</a>
+        </div>
+        <p :if={options == []} class="hw-muted">No compatible settings to copy. Edit this scene to assign the light.</p>
+        <form :if={options != []} phx-change="choose_scene" class="hw-field-group">
+          <input type="hidden" name="scene_id" value={scene.id} />
+          <label class="hw-sr-only" for={"scene-#{scene.id}-choice"}>Settings for <%= Hueworks.Util.display_name(scene) %></label>
+          <select class="hw-field-select" id={"scene-#{scene.id}-choice"} name="source_id" aria-describedby={"scene-#{scene.id}-preview"}>
+            <option value="" selected={is_nil(@choices[scene.id])}>Decide later</option>
+            <option :for={{id, option} <- options} value={id} selected={@choices[scene.id] == id}>
+              <%= option.source_name %>
+            </option>
+          </select>
+          <p id={"scene-#{scene.id}-preview"} class="hw-field-help">
+            <%= if option = @review.options[{scene.id, @choices[scene.id]}] do %>
+              <%= describe(option) %>
+            <% else %>
+              No change
+            <% end %>
+          </p>
+        </form>
+      </div>
+    </div>
+    <div class="hw-actions">
+      <span class="hw-muted">If a selected scene is active, this light will follow it now.</span>
+      <button type="button" class="hw-button hw-button-primary" phx-click="save_assignments"
+        disabled={map_size(@choices) == 0} phx-disable-with="Saving...">
+        Save assignments (<%= map_size(@choices) %>)
+      </button>
+    </div>
+  </section>
+</HueworksWeb.PageComponents.page>

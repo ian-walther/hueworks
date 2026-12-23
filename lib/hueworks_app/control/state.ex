@@ -9,6 +9,7 @@ defmodule Hueworks.Control.State do
   alias Hueworks.Control.Bootstrap.HomeAssistant
   alias Hueworks.Control.Bootstrap.Hue
   alias Hueworks.Control.Bootstrap.Z2M
+  alias Hueworks.Control.GroupState
   alias Hueworks.Control.LightStateSemantics
   alias Phoenix.PubSub
 
@@ -39,7 +40,7 @@ defmodule Hueworks.Control.State do
     :ets.new(@table, [:named_table, :public, read_concurrency: true, write_concurrency: true])
     :ets.new(@observed_at_table, [:named_table, :public, read_concurrency: true])
 
-    state = %{bootstrap_ref: nil, bootstrap_pid: nil, bootstrap_waiters: []}
+    state = %{bootstrap_ref: nil, bootstrap_pid: nil}
 
     if Hueworks.RuntimeIO.disabled?() do
       {:ok, state}
@@ -56,6 +57,10 @@ defmodule Hueworks.Control.State do
     end
   end
 
+  # Only accepted bridge frames contribute here. A member projection must
+  # neither manufacture a report nor advance the time of the last one.
+  def group_report(id), do: get(:group_report, id)
+
   # A report with no readable state (Home Assistant's `unavailable`, a Hue event carrying no
   # power, level, or color) is no observation: it leaves the state, its observation
   # version, and its timestamp alone and broadcasts nothing.
@@ -68,9 +73,16 @@ defmodule Hueworks.Control.State do
     GenServer.call(__MODULE__, {:put, type, id, attrs})
   end
 
+  def project_group(id, members, complete?, opts \\ []) do
+    GenServer.call(__MODULE__, {:project_group, id, members, complete?, opts})
+  end
+
   def put_if_unobserved_since(type, id, attrs, version) when is_map(attrs) do
     GenServer.call(__MODULE__, {:put_if_unobserved_since, type, id, attrs, version})
   end
+
+  def report_version(:group, id), do: observation_version(:group_report, id)
+  def report_version(:light, id), do: observation_version(:light, id)
 
   def observation_version(type, id) do
     case lookup(@observed_at_table, {type, id}) do
@@ -84,11 +96,6 @@ defmodule Hueworks.Control.State do
       [{_key, timestamp, _version}] -> timestamp
       [] -> nil
     end
-  end
-
-  @spec bootstrap() :: :ok
-  def bootstrap do
-    GenServer.call(__MODULE__, :bootstrap, :infinity)
   end
 
   @spec refresh() :: :ok
@@ -113,13 +120,32 @@ defmodule Hueworks.Control.State do
   @impl true
   def handle_call({:put_if_unobserved_since, type, id, attrs, version}, _from, state) do
     result =
-      if observation_version(type, id) == version do
+      if report_version(type, id) == version do
         {:ok, merge_and_store({type, id}, attrs)}
       else
         :superseded
       end
 
     {:reply, result, state}
+  end
+
+  def handle_call({:project_group, id, members, complete?, opts}, _from, state) do
+    version = Keyword.get(opts, :report_version, :any)
+    current = get(:group, id) || %{}
+
+    report =
+      if version == :any or version == report_version(:group, id) do
+        Keyword.get(opts, :report, %{})
+      else
+        %{}
+      end
+
+    case GroupState.project(current, members, complete?) do
+      nil when report == %{} -> :ok
+      projected -> store_group(id, projected || current, report)
+    end
+
+    {:reply, :ok, state}
   end
 
   def handle_call({:put, type, id, attrs}, _from, state) do
@@ -130,28 +156,9 @@ defmodule Hueworks.Control.State do
   end
 
   @impl true
-  def handle_call(:bootstrap, from, state) do
-    if Hueworks.RuntimeIO.disabled?() do
-      {:reply, :ok, state}
-    else
-      state =
-        state
-        |> start_bootstrap()
-        |> enqueue_bootstrap_waiter(from)
-
-      {:noreply, state}
-    end
-  end
-
-  @impl true
   def handle_info({:DOWN, ref, :process, _pid, reason}, %{bootstrap_ref: ref} = state) do
-    result = if(reason == :normal, do: :ok, else: {:error, reason})
-
-    state.bootstrap_waiters
-    |> Enum.reverse()
-    |> Enum.each(&GenServer.reply(&1, result))
-
-    {:noreply, %{state | bootstrap_ref: nil, bootstrap_pid: nil, bootstrap_waiters: []}}
+    if reason != :normal, do: Logger.warning("Control state bootstrap exited: #{inspect(reason)}")
+    {:noreply, %{state | bootstrap_ref: nil, bootstrap_pid: nil}}
   end
 
   def handle_info({:DOWN, _ref, :process, _pid, _reason}, state), do: {:noreply, state}
@@ -183,10 +190,6 @@ defmodule Hueworks.Control.State do
     %{state | bootstrap_pid: pid, bootstrap_ref: ref}
   end
 
-  defp enqueue_bootstrap_waiter(state, from) do
-    %{state | bootstrap_waiters: [from | state.bootstrap_waiters]}
-  end
-
   defp bootstrap_modules do
     Application.get_env(
       :hueworks,
@@ -208,19 +211,28 @@ defmodule Hueworks.Control.State do
       """)
   end
 
-  defp merge_and_store(key, attrs) do
-    current =
-      case :ets.lookup(@table, key) do
-        [{_key, existing}] -> existing
-        [] -> %{}
-      end
+  defp merge_and_store({:group, id}, report) do
+    store_group(id, get(:group, id) || %{}, report)
+  end
 
-    updated =
-      current
-      |> LightStateSemantics.merge_state(attrs)
+  defp merge_and_store({kind, id} = key, attrs) do
+    store(key, LightStateSemantics.merge_state(get(kind, id) || %{}, attrs))
+  end
 
-    :ets.insert(@table, {key, updated})
-    :ets.insert(@observed_at_table, {key, DateTime.utc_now(), make_ref()})
+  # A member can fill a gap, never outvote the bridge. Merge color as a mode:
+  # a reported xy pair must also displace an inferred Kelvin and vice versa.
+  defp store_group(id, projected, report) do
+    direct = LightStateSemantics.merge_state(group_report(id) || %{}, report)
+    observed = LightStateSemantics.merge_state(projected, direct)
+    reports = if report == %{}, do: [], else: [{{:group_report, id}, direct}]
+    store({:group, id}, observed, reports)
+  end
+
+  defp store(key, updated, reports \\ []) do
+    now = DateTime.utc_now()
+    entries = [{key, updated} | reports]
+    :ets.insert(@table, entries)
+    :ets.insert(@observed_at_table, Enum.map(entries, fn {k, _} -> {k, now, make_ref()} end))
     broadcast_update(key, updated)
     updated
   end

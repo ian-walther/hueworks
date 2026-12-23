@@ -5,6 +5,7 @@ defmodule Hueworks.Bridges do
 
   import Ecto.Query, only: [from: 2, limit: 2]
 
+  alias Hueworks.Control.Indexes
   alias Hueworks.Credentials
   alias Hueworks.DomainEvents
   alias Hueworks.HomeAssistant.Export, as: HomeAssistantExport
@@ -144,6 +145,21 @@ defmodule Hueworks.Bridges do
     )
   end
 
+  # Capture both sides inside the transaction: an import or deletion can
+  # remove the very link that tells us which other stream needs refreshing.
+  def catalog_transaction(bridge_id, write, opts \\ []) do
+    transaction = fn ->
+      before = Indexes.related_bridges(bridge_id)
+      result = write.()
+      {result, MapSet.union(before, Indexes.related_bridges(bridge_id))}
+    end
+
+    with {:ok, {result, affected}} <- Repo.transaction(transaction, opts) do
+      Enum.each(affected, &Indexes.invalidate/1)
+      {:ok, result}
+    end
+  end
+
   def delete_entities(%Bridge{} = bridge) do
     light_ids =
       Repo.all(from(l in Light, where: l.bridge_id == ^bridge.id, select: l.id))
@@ -152,7 +168,7 @@ defmodule Hueworks.Bridges do
       Repo.all(from(g in Group, where: g.bridge_id == ^bridge.id, select: g.id))
 
     result =
-      Repo.transaction(fn ->
+      catalog_transaction(bridge.id, fn ->
         losing_members = groups_losing_members(light_ids)
         hidden = delete_hidden_duplicates!(light_ids, group_ids)
 
@@ -188,57 +204,6 @@ defmodule Hueworks.Bridges do
     end
   end
 
-  def delete_unchecked_entities(%Bridge{} = bridge, light_external_ids, group_external_ids) do
-    light_ids =
-      light_external_ids
-      |> normalize_ids()
-      |> fetch_light_ids(bridge.id)
-
-    group_ids =
-      group_external_ids
-      |> normalize_ids()
-      |> fetch_group_ids(bridge.id)
-
-    result =
-      Repo.transaction(fn ->
-        losing_members = groups_losing_members(light_ids)
-        hidden = delete_hidden_duplicates!(light_ids, group_ids)
-
-        if light_ids != [] do
-          Repo.delete_all(from(scl in SceneComponentLight, where: scl.light_id in ^light_ids))
-          Repo.delete_all(from(gl in GroupLight, where: gl.light_id in ^light_ids))
-        end
-
-        if group_ids != [] do
-          Repo.delete_all(from(gl in GroupLight, where: gl.group_id in ^group_ids))
-        end
-
-        if group_ids != [] do
-          Repo.delete_all(from(g in Group, where: g.id in ^group_ids))
-        end
-
-        if light_ids != [] do
-          Repo.delete_all(from(l in Light, where: l.id in ^light_ids))
-        end
-
-        if bridge.type == :caseta do
-          Repo.delete_all(from(pd in PicoDevice, where: pd.bridge_id == ^bridge.id))
-        end
-
-        record_surviving_groups!(losing_members, group_ids, hidden)
-        hidden
-      end)
-
-    case result do
-      {:ok, {hidden_light_ids, hidden_group_ids}} ->
-        remove_deleted_entities(light_ids ++ hidden_light_ids, group_ids ++ hidden_group_ids)
-        {:ok, :ok}
-
-      _ ->
-        result
-    end
-  end
-
   def delete_bridge(%Bridge{} = bridge) do
     light_ids =
       Repo.all(from(l in Light, where: l.bridge_id == ^bridge.id, select: l.id))
@@ -247,7 +212,7 @@ defmodule Hueworks.Bridges do
       Repo.all(from(g in Group, where: g.bridge_id == ^bridge.id, select: g.id))
 
     result =
-      Repo.transaction(fn ->
+      catalog_transaction(bridge.id, fn ->
         losing_members = groups_losing_members(light_ids)
         hidden = delete_hidden_duplicates!(light_ids, group_ids)
 
@@ -461,35 +426,6 @@ defmodule Hueworks.Bridges do
       _ ->
         false
     end)
-  end
-
-  defp normalize_ids(ids) do
-    ids
-    |> List.wrap()
-    |> Enum.filter(&is_binary/1)
-    |> Enum.uniq()
-  end
-
-  defp fetch_light_ids([], _bridge_id), do: []
-
-  defp fetch_light_ids(external_ids, bridge_id) do
-    Repo.all(
-      from(l in Light,
-        where: l.bridge_id == ^bridge_id and l.external_id in ^external_ids,
-        select: l.id
-      )
-    )
-  end
-
-  defp fetch_group_ids([], _bridge_id), do: []
-
-  defp fetch_group_ids(external_ids, bridge_id) do
-    Repo.all(
-      from(g in Group,
-        where: g.bridge_id == ^bridge_id and g.external_id in ^external_ids,
-        select: g.id
-      )
-    )
   end
 
   defp bridge_has_entities?(bridge_id) do

@@ -2,7 +2,7 @@ defmodule HueworksWeb.LightsLive.Actions do
   @moduledoc false
 
   alias Hueworks.Color
-  alias Hueworks.Groups
+  alias Hueworks.ControlTargets
   alias Hueworks.Lights.ManualControl
   alias Hueworks.Util
   alias HueworksWeb.LightsLive.Entities
@@ -14,207 +14,75 @@ defmodule HueworksWeb.LightsLive.Actions do
     defstruct [:target_type, :target_id, :attrs, :status]
   end
 
-  def dispatch("light", id, {:brightness, level}) do
-    with {:ok, light} <- Entities.fetch_light(id),
-         {:ok, parsed} <- Util.parse_level(level),
-         {:ok, _diff} <-
-           ManualControl.apply_updates(light.area_id, [light.id], %{brightness: parsed}) do
+  def dispatch(type, id, action) when type in ["light", "group"] do
+    with {:ok, entity} <- Entities.fetch(type, id),
+         [_ | _] = ids <- ControlTargets.control_target(entity),
+         {:ok, attrs, label, detail} <- apply_action(action, entity, ids) do
       {:ok,
        %Result{
-         target_type: :light,
-         target_id: light.id,
-         attrs: level_attrs(%{brightness: parsed}, [light.id]),
-         status: "BRIGHTNESS light #{Util.display_name(light)} -> #{parsed}%"
-       }}
-    else
-      {:error, :scene_active_manual_adjustment_not_allowed} ->
-        {:error, scene_active_manual_adjustment_message()}
-
-      {:error, {:invalid_area_id, _area_id}} ->
-        {:error, no_area_message("light", id)}
-
-      {:error, reason} ->
-        {:error, "ERROR light #{id}: #{Util.format_reason(reason)}"}
-    end
-  end
-
-  def dispatch("group", id, {:brightness, level}) do
-    with {:ok, group} <- Entities.fetch_group(id),
-         {:ok, parsed} <- Util.parse_level(level),
-         light_ids when light_ids != [] <- group_light_ids(group.id),
-         {:ok, _diff} <-
-           ManualControl.apply_updates(group.area_id, light_ids, %{brightness: parsed}) do
-      {:ok,
-       %Result{
-         target_type: :group,
-         target_id: group.id,
-         attrs: level_attrs(%{brightness: parsed}, light_ids),
-         status: "BRIGHTNESS group #{Util.display_name(group)} -> #{parsed}%"
+         target_type: if(type == "light", do: :light, else: :group),
+         target_id: entity.id,
+         attrs: attrs,
+         status: "#{label} #{type} #{Util.display_name(entity)}#{detail}"
        }}
     else
       [] ->
-        {:error, "ERROR group #{id}: no_members"}
+        {:error, "ERROR #{type} #{id}: no_members"}
 
       {:error, :scene_active_manual_adjustment_not_allowed} ->
         {:error, scene_active_manual_adjustment_message()}
 
-      {:error, {:invalid_area_id, _area_id}} ->
-        {:error, no_area_message("group", id)}
+      {:error, {:invalid_area_id, _}} ->
+        {:error, no_area_message(type, id)}
 
       {:error, reason} ->
-        {:error, "ERROR group #{id}: #{Util.format_reason(reason)}"}
-    end
-  end
-
-  def dispatch("light", id, {:color_temp, kelvin}) do
-    with {:ok, light} <- Entities.fetch_light(id),
-         {:ok, parsed} <- Util.parse_kelvin(kelvin),
-         {:ok, _diff} <- ManualControl.apply_updates(light.area_id, [light.id], %{kelvin: parsed}) do
-      {:ok,
-       %Result{
-         target_type: :light,
-         target_id: light.id,
-         attrs: level_attrs(%{kelvin: parsed}, [light.id]),
-         status: "TEMP light #{Util.display_name(light)} -> #{parsed}K"
-       }}
-    else
-      {:error, :scene_active_manual_adjustment_not_allowed} ->
-        {:error, scene_active_manual_adjustment_message()}
-
-      {:error, {:invalid_area_id, _area_id}} ->
-        {:error, no_area_message("light", id)}
-
-      {:error, reason} ->
-        {:error, "ERROR light #{id}: #{Util.format_reason(reason)}"}
-    end
-  end
-
-  def dispatch("group", id, {:color_temp, kelvin}) do
-    with {:ok, group} <- Entities.fetch_group(id),
-         {:ok, parsed} <- Util.parse_kelvin(kelvin),
-         light_ids when light_ids != [] <- group_light_ids(group.id),
-         {:ok, _diff} <- ManualControl.apply_updates(group.area_id, light_ids, %{kelvin: parsed}) do
-      {:ok,
-       %Result{
-         target_type: :group,
-         target_id: group.id,
-         attrs: level_attrs(%{kelvin: parsed}, light_ids),
-         status: "TEMP group #{Util.display_name(group)} -> #{parsed}K"
-       }}
-    else
-      [] ->
-        {:error, "ERROR group #{id}: no_members"}
-
-      {:error, :scene_active_manual_adjustment_not_allowed} ->
-        {:error, scene_active_manual_adjustment_message()}
-
-      {:error, {:invalid_area_id, _area_id}} ->
-        {:error, no_area_message("group", id)}
-
-      {:error, reason} ->
-        {:error, "ERROR group #{id}: #{Util.format_reason(reason)}"}
-    end
-  end
-
-  def dispatch("light", id, {:color, hue, saturation}) do
-    with {:ok, light} <- Entities.fetch_light(id),
-         {:ok, parsed_hue, parsed_saturation, x, y} <- parse_color(hue, saturation),
-         {:ok, _diff} <-
-           ManualControl.apply_updates(light.area_id, [light.id], %{power: :on, x: x, y: y}) do
-      {:ok,
-       %Result{
-         target_type: :light,
-         target_id: light.id,
-         attrs: %{power: :on, x: x, y: y, kelvin: nil, temperature: nil},
-         status:
-           "COLOR light #{Util.display_name(light)} -> #{parsed_hue}° / #{parsed_saturation}%"
-       }}
-    else
-      {:error, :scene_active_manual_adjustment_not_allowed} ->
-        {:error, scene_active_manual_adjustment_message()}
-
-      {:error, {:invalid_area_id, _area_id}} ->
-        {:error, no_area_message("light", id)}
-
-      {:error, reason} ->
-        {:error, "ERROR light #{id}: #{Util.format_reason(reason)}"}
-    end
-  end
-
-  def dispatch("group", id, {:color, hue, saturation}) do
-    with {:ok, group} <- Entities.fetch_group(id),
-         {:ok, parsed_hue, parsed_saturation, x, y} <- parse_color(hue, saturation),
-         light_ids when light_ids != [] <- group_light_ids(group.id),
-         {:ok, _diff} <-
-           ManualControl.apply_updates(group.area_id, light_ids, %{power: :on, x: x, y: y}) do
-      {:ok,
-       %Result{
-         target_type: :group,
-         target_id: group.id,
-         attrs: %{power: :on, x: x, y: y, kelvin: nil, temperature: nil},
-         status:
-           "COLOR group #{Util.display_name(group)} -> #{parsed_hue}° / #{parsed_saturation}%"
-       }}
-    else
-      [] ->
-        {:error, "ERROR group #{id}: no_members"}
-
-      {:error, :scene_active_manual_adjustment_not_allowed} ->
-        {:error, scene_active_manual_adjustment_message()}
-
-      {:error, {:invalid_area_id, _area_id}} ->
-        {:error, no_area_message("group", id)}
-
-      {:error, reason} ->
-        {:error, "ERROR group #{id}: #{Util.format_reason(reason)}"}
-    end
-  end
-
-  def dispatch("light", id, action) when action in [:on, :off] do
-    with {:ok, light} <- Entities.fetch_light(id),
-         {:ok, updated_attrs} <-
-           ManualControl.apply_power_action(light.area_id, [light.id], action) do
-      {:ok,
-       %Result{
-         target_type: :light,
-         target_id: light.id,
-         attrs: updated_attrs,
-         status: "#{action_label(action)} light #{Util.display_name(light)}"
-       }}
-    else
-      {:error, {:invalid_area_id, _area_id}} ->
-        {:error, no_area_message("light", id)}
-
-      {:error, reason} ->
-        {:error, "ERROR light #{id}: #{Util.format_reason(reason)}"}
-    end
-  end
-
-  def dispatch("group", id, action) when action in [:on, :off] do
-    with {:ok, group} <- Entities.fetch_group(id),
-         light_ids when light_ids != [] <- group_light_ids(group.id),
-         {:ok, updated_attrs} <-
-           ManualControl.apply_power_action(group.area_id, light_ids, action) do
-      {:ok,
-       %Result{
-         target_type: :group,
-         target_id: group.id,
-         attrs: updated_attrs,
-         status: "#{action_label(action)} group #{Util.display_name(group)}"
-       }}
-    else
-      [] ->
-        {:error, "ERROR group #{id}: no_members"}
-
-      {:error, {:invalid_area_id, _area_id}} ->
-        {:error, no_area_message("group", id)}
-
-      {:error, reason} ->
-        {:error, "ERROR group #{id}: #{Util.format_reason(reason)}"}
+        {:error, "ERROR #{type} #{id}: #{Util.format_reason(reason)}"}
     end
   end
 
   def dispatch(type, id, _action), do: {:error, "ERROR #{type} #{id}: unsupported"}
+
+  defp apply_action({:toggle, states}, entity, ids),
+    do: apply_action(toggle_action(states, entity.id), entity, ids)
+
+  defp apply_action(action, _, ids) when action in [:on, :off] do
+    with {:ok, attrs} <- ManualControl.apply_power_action(ids, action) do
+      {:ok, attrs, action_label(action), ""}
+    end
+  end
+
+  defp apply_action({:brightness, _}, %{supports_brightness: false}, _),
+    do: {:error, :unsupported_capability}
+
+  defp apply_action({:brightness, value}, _, ids) do
+    with {:ok, level} <- Util.parse_level(value),
+         {:ok, _} <- ManualControl.apply_updates(ids, %{brightness: level}) do
+      {:ok, level_attrs(%{brightness: level}, ids), "BRIGHTNESS", " -> #{level}%"}
+    end
+  end
+
+  defp apply_action({:color_temp, _}, %{supports_temp: false}, _),
+    do: {:error, :unsupported_capability}
+
+  defp apply_action({:color_temp, value}, _, ids) do
+    with {:ok, kelvin} <- Util.parse_kelvin(value),
+         {:ok, _} <- ManualControl.apply_updates(ids, %{kelvin: kelvin}) do
+      {:ok, level_attrs(%{kelvin: kelvin}, ids), "TEMP", " -> #{kelvin}K"}
+    end
+  end
+
+  defp apply_action({:color, _, _}, %{supports_color: false}, _),
+    do: {:error, :unsupported_capability}
+
+  defp apply_action({:color, hue, saturation}, _, ids) do
+    with {:ok, h, s, x, y} <- parse_color(hue, saturation),
+         {:ok, _} <- ManualControl.apply_updates(ids, %{power: :on, x: x, y: y}) do
+      {:ok, %{power: :on, x: x, y: y, kelvin: nil, temperature: nil}, "COLOR",
+       " -> #{h}° / #{s}%"}
+    end
+  end
+
+  defp apply_action(_, _, _), do: {:error, :unsupported}
 
   # A level sent to a target that is off switches it on (BH-SCN-5), so the card shows the
   # target on at once when the committed state says so. A brightness of 0 wakes nothing.
@@ -227,28 +95,6 @@ defmodule HueworksWeb.LightsLive.Actions do
 
   defp no_area_message(type, id),
     do: "ERROR #{type} #{id}: not in an Area. Assign it to an Area to control it."
-
-  def toggle("light", id, light_state) do
-    with {:ok, light} <- Entities.fetch_light(id) do
-      dispatch("light", id, toggle_action(light_state, light.id))
-    else
-      {:error, reason} ->
-        {:error, "ERROR light #{id}: #{Util.format_reason(reason)}"}
-    end
-  end
-
-  def toggle("group", id, group_state) do
-    with {:ok, group} <- Entities.fetch_group(id) do
-      dispatch("group", id, toggle_action(group_state, group.id))
-    else
-      {:error, reason} ->
-        {:error, "ERROR group #{id}: #{Util.format_reason(reason)}"}
-    end
-  end
-
-  def toggle(type, id, _state_map), do: {:error, "ERROR #{type} #{id}: unsupported"}
-
-  defp group_light_ids(group_id) when is_integer(group_id), do: Groups.member_light_ids(group_id)
 
   defp toggle_action(state_map, id) do
     case Map.get(state_map, id, %{}) do
@@ -267,9 +113,8 @@ defmodule HueworksWeb.LightsLive.Actions do
   defp parse_color(hue, saturation) do
     with parsed_hue when is_integer(parsed_hue) <- Util.normalize_hue_degrees(hue),
          parsed_saturation when is_integer(parsed_saturation) <-
-           Util.normalize_saturation(saturation),
-         {x, y} when is_number(x) and is_number(y) <-
-           Color.hs_to_xy(parsed_hue, parsed_saturation) do
+           Util.normalize_saturation(saturation) do
+      {x, y} = Color.hs_to_xy(parsed_hue, parsed_saturation)
       {:ok, parsed_hue, parsed_saturation, x, y}
     else
       _ -> {:error, :invalid_color}

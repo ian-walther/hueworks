@@ -12,33 +12,25 @@ defmodule Hueworks.Import.Identifiers do
     case source do
       :hue ->
         Normalize.fetch(metadata, :uniqueid) ||
-          Normalize.fetch(metadata, "uniqueid") ||
           Normalize.fetch(identifiers, :mac) ||
-          Normalize.fetch(identifiers, "mac") ||
           source_id
 
       :ha ->
         Normalize.normalize_source_id(
           Normalize.fetch(metadata, :unique_id) ||
-            Normalize.fetch(metadata, "unique_id") ||
             Normalize.fetch(metadata, :entity_id) ||
-            Normalize.fetch(metadata, "entity_id") ||
             source_id
         )
 
       :caseta ->
         Normalize.fetch(metadata, :device_id) ||
-          Normalize.fetch(metadata, "device_id") ||
           Normalize.fetch(identifiers, :serial) ||
-          Normalize.fetch(identifiers, "serial") ||
           source_id
 
       :z2m ->
         Normalize.normalize_source_id(
           Normalize.fetch(metadata, :ieee_address) ||
-            Normalize.fetch(metadata, "ieee_address") ||
             Normalize.fetch(identifiers, :ieee) ||
-            Normalize.fetch(identifiers, "ieee") ||
             source_id
         )
 
@@ -56,21 +48,17 @@ defmodule Hueworks.Import.Identifiers do
       :ha ->
         Normalize.normalize_source_id(
           Normalize.fetch(metadata, :unique_id) ||
-            Normalize.fetch(metadata, "unique_id") ||
             Normalize.fetch(metadata, :entity_id) ||
-            Normalize.fetch(metadata, "entity_id") ||
             source_id
         )
 
       :caseta ->
         Normalize.fetch(metadata, :device_id) ||
-          Normalize.fetch(metadata, "device_id") ||
           source_id
 
       :z2m ->
         Normalize.normalize_source_id(
           Normalize.fetch(metadata, :id) ||
-            Normalize.fetch(metadata, "id") ||
             source_id
         )
 

@@ -27,6 +27,7 @@ defmodule HueworksWeb.EntityControlComponents do
     ~H"""
     <div class={["hw-control-surface", "hw-control-surface-#{@variant}"]}>
       <.slider
+        :if={@target.supports_brightness}
         id={@ids.brightness}
         label_id={@ids.brightness_label}
         value_id={@ids.brightness_value}

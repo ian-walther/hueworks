@@ -48,6 +48,13 @@ defmodule Hueworks.Control.CasetaLeap do
     end
   end
 
+  def zone_statuses(%{"Body" => %{"ZoneStatuses" => zones}}) when is_list(zones),
+    do: {:ok, zones}
+
+  def zone_statuses(%{"Body" => %{"ZoneStatus" => zones}}) when is_list(zones), do: {:ok, zones}
+  def zone_statuses(%{"Body" => %{"ZoneStatus" => zone}}) when is_map(zone), do: {:ok, [zone]}
+  def zone_statuses(_), do: {:error, :invalid_response}
+
   def read_until_match(socket, url, timeout, mode) when mode in [:message, :status] do
     read_until_match(:ssl, socket, url, timeout, mode)
   end

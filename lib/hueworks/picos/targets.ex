@@ -4,7 +4,7 @@ defmodule Hueworks.Picos.Targets do
   import Ecto.Query, only: [from: 2]
 
   alias Hueworks.Repo
-  alias Hueworks.Schemas.{Group, GroupLight, Light, Scene}
+  alias Hueworks.Schemas.{Group, Light, Scene}
 
   def list_area_targets(area_id) when is_integer(area_id) do
     lights =
@@ -36,12 +36,7 @@ defmodule Hueworks.Picos.Targets do
       |> normalize_integer_ids()
       |> area_group_light_ids(area_id)
 
-    direct_light_ids =
-      light_ids
-      |> normalize_integer_ids()
-      |> Enum.filter(&MapSet.member?(allowed_light_ids, &1))
-
-    (group_light_ids ++ direct_light_ids)
+    (group_light_ids ++ normalize_integer_ids(light_ids))
     |> Enum.filter(&MapSet.member?(allowed_light_ids, &1))
     |> Enum.uniq()
   end
@@ -58,12 +53,6 @@ defmodule Hueworks.Picos.Targets do
     Enum.all?(group_ids, &MapSet.member?(allowed_group_ids, &1)) and
       Enum.all?(light_ids, &MapSet.member?(allowed_light_ids, &1))
   end
-
-  def control_group_light_ids(area_id, %{"group_ids" => group_ids, "light_ids" => light_ids}) do
-    expand_area_targets(area_id, group_ids, light_ids)
-  end
-
-  def control_group_light_ids(_area_id, _group), do: []
 
   def normalize_integer_ids(values) do
     values
@@ -122,19 +111,13 @@ defmodule Hueworks.Picos.Targets do
     )
   end
 
-  defp area_group_light_ids(group_ids, area_id) do
-    valid_group_ids =
-      Repo.all(
-        from(g in Group,
-          where: g.id in ^group_ids and g.area_id == ^area_id and is_nil(g.canonical_group_id),
-          select: g.id
-        )
-      )
+  defp area_group_light_ids([], _area_id), do: []
 
+  defp area_group_light_ids(group_ids, area_id) do
     Repo.all(
-      from(gl in GroupLight,
-        where: gl.group_id in ^valid_group_ids,
-        select: gl.light_id
+      from([group: g, target: l] in Hueworks.Groups.control_members(),
+        where: g.id in ^group_ids and g.area_id == ^area_id,
+        select: l.id
       )
     )
   end

@@ -18,11 +18,10 @@ defmodule Hueworks.HomeKit.ValueStore do
   alias Hueworks.Color
   alias Hueworks.Control.State
   alias Hueworks.DebugLogging
-  alias Hueworks.Groups
+  alias Hueworks.ControlTargets
   alias Hueworks.HomeKit
   alias Hueworks.Kelvin
   alias Hueworks.HomeKit.{Entities, Status, ValueCache, Writer}
-  alias Hueworks.Lights
   alias Hueworks.Lights.ManualControl
   alias Hueworks.Schemas.Scene
 
@@ -196,8 +195,7 @@ defmodule Hueworks.HomeKit.ValueStore do
   # light with no Area, or a group whose members have none) cannot be written.
   defp resolve_target(kind, id) when is_integer(id) do
     with %{} = entity <- Entities.fetch_entity(kind, id),
-         light_ids when light_ids != [] <- target_light_ids(kind, entity),
-         true <- any_placed?(light_ids) do
+         true <- ControlTargets.has_placed_light?(entity) do
       # The effective range (calibrated over reported, extended where configured) is the
       # same one the web UI, API, and Home Assistant export use.
       {min_kelvin, max_kelvin} = Kelvin.derive_range(entity)
@@ -207,7 +205,8 @@ defmodule Hueworks.HomeKit.ValueStore do
          kind: kind,
          id: id,
          area_id: entity.area_id,
-         light_ids: light_ids,
+         light_ids: entity |> ControlTargets.control_target() |> Enum.sort(),
+         supports_brightness: entity.supports_brightness,
          min_kelvin: min_kelvin,
          max_kelvin: max_kelvin
        }}
@@ -229,16 +228,6 @@ defmodule Hueworks.HomeKit.ValueStore do
        do: ValueCache.invalidate_older(kind, id, [:color_temperature], generation)
 
   defp supersede_other_color_mode(_kind, _id, _characteristic, _generation), do: :ok
-
-  defp any_placed?(light_ids) do
-    light_ids
-    |> Lights.area_ids_by_light()
-    |> Map.values()
-    |> Enum.any?(&is_integer/1)
-  end
-
-  defp target_light_ids(:light, light), do: [light.id]
-  defp target_light_ids(:group, group), do: Groups.member_light_ids(group.id)
 
   defp normalize(:on, value), do: {:ok, value in [true, 1]}
   defp normalize(:brightness, value) when is_number(value), do: {:ok, clamp_brightness(value)}
@@ -264,6 +253,9 @@ defmodule Hueworks.HomeKit.ValueStore do
   #
   # Brightness is also a power request: 0 is an off, and a value above 0 sent to a target
   # with a light that is not on is an on, which the scene applies at its own level.
+  defp ensure_writable(%{supports_brightness: false}, :brightness, _value),
+    do: {:error, Status.read_only()}
+
   defp ensure_writable(target, characteristic, value)
        when characteristic in @level_characteristics do
     cond do

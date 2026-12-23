@@ -1054,7 +1054,25 @@ defmodule Hueworks.LightsLivePipelineTest do
       assert render(view) =~ "Actual min kelvin"
 
       assert {:error, _} =
-               Editor.save("light", light.id, %{"extended_warm_profile_id" => "#{profile.id}"})
+               Editor.save(light, %{"extended_warm_profile_id" => "#{profile.id}"})
+    end
+
+    test "renaming from an older dialog preserves a profile chosen in another tab", %{conn: conn} do
+      profile = insert_warm_profile!()
+      %{light: light} = z2m_strip(%{})
+      {:ok, view, _} = live(conn, "/lights")
+      open_light_dialog(view, light)
+
+      assert {:ok, _} =
+               Hueworks.Lights.update_settings(light, %{extended_warm_profile_id: profile.id})
+
+      view
+      |> form("form[phx-submit=save_edit_fields]", %{"display_name" => "Kitchen counter"})
+      |> render_submit()
+
+      saved = Repo.get!(Light, light.id)
+      assert saved.display_name == "Kitchen counter"
+      assert saved.extended_warm_profile_id == profile.id
     end
 
     test "an open light card follows profile minimum edits", %{conn: conn} do
@@ -1084,15 +1102,15 @@ defmodule Hueworks.LightsLivePipelineTest do
         |> struct!(calibration)
         |> Repo.insert!()
 
-      for {type, entity} <- [{"light", light}, {"group", group}] do
+      for entity <- [light, group] do
         assert {:ok, assigned} =
-                 Editor.save(type, entity.id, %{"extended_warm_profile_id" => "#{profile.id}"})
+                 Editor.save(entity, %{"extended_warm_profile_id" => "#{profile.id}"})
 
         assert assigned.actual_min_kelvin == 3000
         assert assigned.actual_max_kelvin == 6400
 
         assert {:ok, cleared} =
-                 Editor.save(type, entity.id, %{
+                 Editor.save(assigned, %{
                    "actual_min_kelvin" => "",
                    "actual_max_kelvin" => ""
                  })

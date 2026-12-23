@@ -77,7 +77,7 @@ defmodule HueworksWeb.Audit3PagesBugHuntTest do
       # enabled lamp's level.
       assert Enum.sort(ActiveScene.scene_light_ids(scene.id)) == Enum.sort([lamp.id, disabled.id])
 
-      assert ManualControl.apply_updates(area.id, [lamp.id], %{brightness: 42}) ==
+      assert ManualControl.apply_updates([lamp.id], %{brightness: 42}) ==
                {:error, :scene_active_manual_adjustment_not_allowed}
 
       {:ok, area: area, lamp: lamp, disabled: disabled, group: group}
@@ -86,7 +86,7 @@ defmodule HueworksWeb.Audit3PagesBugHuntTest do
     test "a level sent to the group is refused, and nothing is stored for the disabled light",
          ctx do
       result =
-        ManualControl.apply_updates(ctx.area.id, [ctx.lamp.id, ctx.disabled.id], %{brightness: 42})
+        ManualControl.apply_updates([ctx.lamp.id, ctx.disabled.id], %{brightness: 42})
 
       assert {result, DesiredState.get(:light, ctx.disabled.id)} ==
                {{:error, :scene_active_manual_adjustment_not_allowed}, nil},
@@ -131,11 +131,11 @@ defmodule HueworksWeb.Audit3PagesBugHuntTest do
     test "power sent to the group switches both members through the scene", ctx do
       ids = [ctx.lamp.id, ctx.disabled.id]
 
-      assert ManualControl.apply_power_action(ctx.area.id, ids, :off) == {:ok, %{power: :off}}
+      assert ManualControl.apply_power_action(ids, :off) == {:ok, %{power: :off}}
       assert DesiredState.get(:light, ctx.lamp.id) == %{power: :off}
       assert DesiredState.get(:light, ctx.disabled.id) == %{power: :off}
 
-      assert ManualControl.apply_power_action(ctx.area.id, ids, :on) ==
+      assert ManualControl.apply_power_action(ids, :on) ==
                {:ok, %{power: :on, brightness: 50}}
 
       assert DesiredState.get(:light, ctx.lamp.id) == %{power: :on, brightness: 50}
@@ -169,7 +169,7 @@ defmodule HueworksWeb.Audit3PagesBugHuntTest do
       assert ManualControl.scene_owned_ids([duplicate.id], %{ctx.group.id => ids}) ==
                %{lights: MapSet.new([duplicate.id]), groups: MapSet.new([ctx.group.id])}
 
-      assert ManualControl.apply_updates(ctx.area.id, ids, %{brightness: 42}) ==
+      assert ManualControl.apply_updates(ids, %{brightness: 42}) ==
                {:error, :scene_active_manual_adjustment_not_allowed}
 
       assert DesiredState.get(:light, duplicate.id) == nil
@@ -180,7 +180,7 @@ defmodule HueworksWeb.Audit3PagesBugHuntTest do
       :ok = ActiveScenes.clear_for_area(ctx.area.id)
 
       refute ManualControl.scene_owned?(ids)
-      assert {:ok, _diff} = ManualControl.apply_updates(ctx.area.id, ids, %{brightness: 42})
+      assert {:ok, _diff} = ManualControl.apply_updates(ids, %{brightness: 42})
       assert %{brightness: 42} = DesiredState.get(:light, ctx.lamp.id)
     end
   end

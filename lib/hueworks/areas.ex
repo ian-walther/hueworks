@@ -68,8 +68,8 @@ defmodule Hueworks.Areas do
     presence_input_ids =
       Repo.all(from(pi in PresenceInput, where: pi.area_id == ^area.id, select: pi.id))
 
-    light_ids = area.id |> ExportEntities.list_exportable_lights_for_area() |> Enum.map(& &1.id)
-    group_ids = area.id |> ExportEntities.list_exportable_groups_for_area() |> Enum.map(& &1.id)
+    light_ids = ExportEntities.list_exportable_lights(area_id: area.id) |> Enum.map(& &1.id)
+    group_ids = ExportEntities.list_exportable_groups(area_id: area.id) |> Enum.map(& &1.id)
 
     case Repo.delete(area) do
       {:ok, deleted} ->

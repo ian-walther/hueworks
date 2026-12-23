@@ -107,7 +107,7 @@ scaled by brightness delta, which suits a deliberate change from the web UI but 
 a drag's small steps into near-zero fades and a large tap into a long one. Home Assistant
 sends HomeKit brightness with no transition at all; 100 ms keeps a single tap from stepping
 visibly while letting a drag track the finger. Power on and off from HomeKit keep the
-manual fade. `Hueworks.Lights.ManualControl.apply_updates/4` now forwards `:transition_ms`
+manual fade. `Hueworks.Lights.ManualControl.apply_updates/3` now forwards `:transition_ms`
 and `:transition_policy` options so any caller can do the same.
 
 ### 4. Keep the HomeKit coalescing window at 25 ms

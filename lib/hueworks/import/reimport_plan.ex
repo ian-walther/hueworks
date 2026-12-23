@@ -50,7 +50,12 @@ defmodule Hueworks.Import.ReimportPlan do
     claimed_groups = claimed_row_ids(db_groups, import_groups, :group)
     missing_lights = missing_entries(db_lights, import_lights, :light, claimed_lights)
     missing_groups = missing_entries(db_groups, import_groups, :group, claimed_groups)
-    area_plan = build_area_plan(import_areas, areas)
+
+    placements = SpaceMappings.saved_placements(normalized_import)
+
+    spaces =
+      %{areas: build_area_plan(import_areas, areas, placements), external_space_mappings: %{}}
+      |> SpaceMappings.apply_plan_defaults(normalized_import, placements)
 
     statuses = %{
       areas: %{},
@@ -60,15 +65,15 @@ defmodule Hueworks.Import.ReimportPlan do
 
     plan =
       %{
-        areas: area_plan,
-        external_space_mappings: %{},
+        areas: spaces.areas,
+        external_space_mappings: spaces.external_space_mappings,
         lights:
           build_selection(
             import_lights,
             light_matches,
             duplicate_light_targets,
             :light,
-            area_plan,
+            {spaces.areas, placements},
             {db_lights, claimed_lights}
           )
           |> add_missing_selection(missing_lights),
@@ -78,14 +83,11 @@ defmodule Hueworks.Import.ReimportPlan do
             group_matches,
             duplicate_group_targets,
             :group,
-            area_plan,
+            {spaces.areas, placements},
             {db_groups, claimed_groups}
           )
           |> add_missing_selection(missing_groups)
       }
-      |> SpaceMappings.apply_plan_defaults(normalized_import)
-      |> retarget_new_entities(:lights, import_lights, statuses.lights)
-      |> retarget_new_entities(:groups, import_groups, statuses.groups)
 
     merged_normalized =
       normalized_import
@@ -95,38 +97,28 @@ defmodule Hueworks.Import.ReimportPlan do
     %{plan: plan, normalized: NormalizeJson.to_map(merged_normalized), statuses: statuses}
   end
 
-  defp build_area_plan(import_areas, areas) do
-    area_lookup =
-      Enum.reduce(areas, %{}, fn area, acc ->
-        name = Util.normalize_area_name(area.name)
-        Map.put(acc, name, area.id)
-      end)
+  defp build_area_plan(import_areas, areas, placements) do
+    area_lookup = Map.new(areas, &{Util.normalize_area_name(&1.name), &1.id})
 
-    Enum.reduce(import_areas, %{}, fn area, acc ->
-      source_id = Normalize.normalize_source_id(Normalize.fetch(area, :source_id))
+    for area <- import_areas,
+        source_id = Normalize.entity_source_id(area),
+        is_binary(source_id),
+        into: %{} do
       name = Normalize.fetch(area, :name) || "Area"
       normalized_name = Normalize.fetch(area, :normalized_name) || Util.normalize_area_name(name)
 
-      if is_binary(source_id) do
-        case Map.get(area_lookup, normalized_name) do
-          nil ->
-            Map.put(acc, source_id, %{
-              "action" => "skip",
-              "target_area_id" => nil,
-              "name" => name
-            })
+      # A name match must not promote a saved Floor choice to a direct Area mapping.
+      parent = {Normalize.fetch(area, :parent_kind), Normalize.fetch(area, :parent_external_id)}
+      match = unless is_integer(placements[parent]), do: Map.get(area_lookup, normalized_name)
 
-          area_id ->
-            Map.put(acc, source_id, %{
-              "action" => "merge",
-              "target_area_id" => Integer.to_string(area_id),
-              "name" => name
-            })
+      default =
+        case match do
+          nil -> %{"action" => "skip", "target_area_id" => nil}
+          id -> %{"action" => "merge", "target_area_id" => Integer.to_string(id)}
         end
-      else
-        acc
-      end
-    end)
+
+      {source_id, Map.put(default, "name", name)}
+    end
   end
 
   defp build_selection(
@@ -134,7 +126,7 @@ defmodule Hueworks.Import.ReimportPlan do
          matches,
          duplicate_targets,
          type,
-         area_plan,
+         destinations,
          rows
        ) do
     import_entries
@@ -155,7 +147,7 @@ defmodule Hueworks.Import.ReimportPlan do
               %{"selected" => true, "resolution" => "import_hidden_duplicate"}
 
             true ->
-              new_entity_selection(entry, area_plan)
+              new_entity_selection(entry, destinations)
           end
 
         Map.put(acc, source_id, value)
@@ -187,51 +179,18 @@ defmodule Hueworks.Import.ReimportPlan do
     end
   end
 
-  defp new_entity_selection(entry, area_plan) do
+  defp new_entity_selection(entry, {area_plan, placements}) do
+    source_id = entry |> Normalize.fetch(:area_source_id) |> Normalize.normalize_source_id()
+
+    target =
+      get_in(area_plan, [source_id, "target_area_id"]) ||
+        SpaceMappings.destination_from_mappings(entry, placements)
+
     %{
       "selected" => false,
       "resolution" => "do_not_import",
-      "target_area_id" => new_entity_target(entry, area_plan)
+      "target_area_id" => if(target, do: to_string(target), else: "unassigned")
     }
-  end
-
-  defp new_entity_target(entry, area_plan) do
-    area_source_id =
-      entry
-      |> Normalize.fetch(:area_source_id)
-      |> Normalize.normalize_source_id()
-
-    area_plan
-    |> Map.get(area_source_id, %{})
-    |> Normalize.fetch(:target_area_id)
-    |> Normalize.normalize_source_id()
-    |> Kernel.||("unassigned")
-  end
-
-  # A new entity's prefilled Area follows its source space's row as the stored decisions
-  # leave it: a mapped space prefills its Area, and a space the operator ignored (its row
-  # turned to skip) prefills "unassigned", whatever Area shares its name.
-  defp retarget_new_entities(plan, key, import_entries, statuses) do
-    area_plan = Normalize.fetch(plan, :areas) || %{}
-    selection = Normalize.fetch(plan, key) || %{}
-
-    import_entries
-    |> Enum.reduce(selection, fn entry, acc ->
-      source_id = Normalize.entity_source_id(entry)
-
-      case {Map.get(statuses, source_id), Map.get(acc, source_id)} do
-        {:new, %{} = entity_selection} ->
-          Map.put(
-            acc,
-            source_id,
-            Map.put(entity_selection, "target_area_id", new_entity_target(entry, area_plan))
-          )
-
-        _other ->
-          acc
-      end
-    end)
-    |> then(&Map.put(plan, key, &1))
   end
 
   defp add_missing_selection(selection, missing_records) do

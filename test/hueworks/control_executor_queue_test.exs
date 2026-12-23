@@ -19,45 +19,30 @@ defmodule Hueworks.Control.ExecutorQueueTest do
     :ok
   end
 
-  test "enqueue replace overwrites queued actions for the bridge" do
-    {:ok, actions_agent} =
-      start_supervised({Agent, fn -> [] end}, id: :executor_replace_actions)
+  test "replacing a target does not discard unrelated pending lights on the bridge" do
+    parent = self()
 
-    dispatch_fun = fn action ->
-      Agent.update(actions_agent, fn actions -> actions ++ [action] end)
-      :ok
-    end
-
-    {:ok, now_agent} = start_supervised({Agent, fn -> 1_000 end}, id: :executor_replace_now)
-    now_fn = fn :millisecond -> Agent.get(now_agent, & &1) end
-
-    {:ok, _pid} =
-      start_supervised(
+    server =
+      start_supervised!(
         {Executor,
-         name: :executor_replace,
-         dispatch_fun: dispatch_fun,
-         now_fn: now_fn,
-         bridge_rate_fun: fn _ -> 5 end}
+         name: :target_queue,
+         now_fn: fn _ -> -1000 end,
+         bridge_rate_fun: fn _ -> 5 end,
+         dispatch_fun: fn action ->
+           send(parent, {:sent, action})
+           :ok
+         end}
       )
 
-    assert :ok ==
-             Executor.enqueue([%{type: :light, id: 1, bridge_id: 10, desired: %{power: :on}}],
-               server: :executor_replace,
-               mode: :replace
-             )
+    light = fn id -> %{type: :light, id: id, bridge_id: 10, desired: %{power: :on}} end
 
-    assert :ok ==
-             Executor.enqueue([%{type: :light, id: 2, bridge_id: 10, desired: %{power: :on}}],
-               server: :executor_replace,
-               mode: :replace
-             )
-
-    Agent.update(now_agent, fn _ -> -900 end)
-    Process.sleep(10)
-    Executor.tick(:executor_replace, force: true)
-
-    actions = Agent.get(actions_agent, & &1)
-    assert Enum.map(actions, & &1.id) == [2]
+    :ok = Executor.enqueue([light.(1), light.(2), light.(3)], server: server)
+    :ok = Executor.enqueue([%{light.(2) | desired: %{power: :off}}], server: server)
+    for _ <- 1..3, do: Executor.tick(server, force: true)
+    assert_receive {:sent, %{id: 1}}
+    assert_receive {:sent, %{id: 3}}
+    assert_receive {:sent, %{id: 2, desired: %{power: :off}}}
+    refute_received {:sent, _}
   end
 
   test "enqueue append keeps queued actions for the bridge" do
@@ -211,7 +196,7 @@ defmodule Hueworks.Control.ExecutorQueueTest do
     assert :ok ==
              Executor.enqueue([%{type: :light, id: 1, bridge_id: 10, desired: %{power: :on}}],
                server: :executor_retry,
-               mode: :replace
+               mode: :replace_targets
              )
 
     Executor.tick(:executor_retry)
@@ -246,7 +231,7 @@ defmodule Hueworks.Control.ExecutorQueueTest do
     assert :ok ==
              Executor.enqueue([%{type: :light, id: 1, bridge_id: 10, desired: %{power: :on}}],
                server: :executor_exhausted,
-               mode: :replace
+               mode: :replace_targets
              )
 
     log =
@@ -286,11 +271,10 @@ defmodule Hueworks.Control.ExecutorQueueTest do
     assert :ok ==
              Executor.enqueue([%{type: :group, id: 13, bridge_id: 1, desired: %{power: :on}}],
                server: :executor_negative,
-               mode: :replace
+               mode: :replace_targets
              )
 
-    Process.sleep(10)
-    Executor.tick(:executor_negative, force: true)
+    Executor.tick(:executor_negative)
     assert_receive {:dispatched, %{id: 13}}, 500
     refute_receive {:DOWN, ^ref, :process, ^pid, _reason}, 50
   end
