@@ -50,8 +50,23 @@ defmodule Hueworks.Control.Apply do
     {:ok, %{plan_diff: plan_diff} = result} = commit_transaction(txn, force_apply: force_apply)
     record_intent(operation_trace(opts), plan_diff)
 
+    opts = supersede_unsettled_writes(opts, result.intent_diff)
     {:ok, plan} = plan_and_enqueue(area_id, plan_diff, opts)
     {:ok, Map.merge(result, plan)}
+  end
+
+  # A quick return to Bright can still read Bright while Dim is on the wire.
+  # Supersede that write, but don't restart fades when intent didn't change.
+  defp supersede_unsettled_writes(opts, intent_diff) do
+    forced = MapSet.new(opts[:force_dispatch_light_ids] || [])
+    changed = for {{:light, id}, _} <- intent_diff, into: MapSet.new(), do: id
+
+    if MapSet.subset?(changed, forced) do
+      opts
+    else
+      superseded = MapSet.intersection(changed, Executor.unsettled_light_ids())
+      Keyword.put(opts, :force_dispatch_light_ids, MapSet.union(forced, superseded))
+    end
   end
 
   def build_plan(area_id, diff, opts \\ [])

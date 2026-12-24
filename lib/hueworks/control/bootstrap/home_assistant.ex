@@ -1,28 +1,12 @@
 defmodule Hueworks.Control.Bootstrap.HomeAssistant do
   @moduledoc false
 
-  import Ecto.Query, only: [from: 2]
-
   alias Hueworks.Control.Bootstrap.Observations
   alias Hueworks.Control.HomeAssistantBridge
   alias Hueworks.Control.Indexes
   alias Hueworks.Control.StateParser
   alias Hueworks.HomeAssistant.Host
-  alias Hueworks.Repo
   alias Hueworks.Schemas.Bridge
-
-  def run do
-    Bridge
-    |> where_enabled_home_assistant()
-    |> Repo.all()
-    |> Enum.each(&run/1)
-
-    :ok
-  end
-
-  defp where_enabled_home_assistant(queryable) do
-    from(b in queryable, where: b.type == :ha and b.enabled == true)
-  end
 
   def run(%Bridge{} = bridge, opts \\ []) do
     with :ok <- Hueworks.RuntimeIO.ensure_enabled() do

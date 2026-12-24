@@ -1,17 +1,7 @@
 defmodule Hueworks.Control.StateTest do
   use Hueworks.DataCase, async: false
 
-  alias Hueworks.Control.State
-
-  setup do
-    original_modules = Application.get_env(:hueworks, :control_state_bootstrap_modules)
-
-    on_exit(fn ->
-      restore_app_env(:hueworks, :control_state_bootstrap_modules, original_modules)
-    end)
-
-    :ok
-  end
+  alias Hueworks.Control.{ImportRefresh, State}
 
   test "putting xy state clears stale kelvin" do
     _ = State.put(:light, 10_001, %{power: :on, brightness: 55, kelvin: 3200})
@@ -89,65 +79,45 @@ defmodule Hueworks.Control.StateTest do
            }
   end
 
-  test "physical refresh coalesces while a bootstrap is in flight" do
-    await_bootstrap()
-    ref = make_ref()
+  describe "physical refresh" do
+    setup do
+      bridge =
+        insert_bridge!(%{
+          type: :hue,
+          name: "Studio",
+          host: "hue.invalid",
+          credentials: %{"api_key" => "test"},
+          import_complete: true
+        })
 
-    Application.put_env(
-      :hueworks,
-      :control_state_bootstrap_modules,
-      [{__MODULE__.BlockingBootstrapStub, {self(), ref}}]
-    )
+      owner = self()
+      Phoenix.PubSub.subscribe(Hueworks.PubSub, "bridge_runtime_refresh")
 
-    :ok = State.refresh()
-
-    assert_receive {:bootstrap_started, ^ref, bootstrap_pid}, 100
-    :ok = State.refresh()
-    assert :sys.get_state(State).bootstrap_pid == bootstrap_pid
-
-    send(bootstrap_pid, {:finish_bootstrap, ref})
-
-    assert_receive {:bootstrap_finished, ^ref}, 500
-    await_bootstrap()
-    refute_received {:bootstrap_started, ^ref, _}
-  end
-
-  test "put does not block while automatic bootstrap is running" do
-    ref = make_ref()
-
-    Application.put_env(
-      :hueworks,
-      :control_state_bootstrap_modules,
-      [{__MODULE__.BlockingBootstrapStub, {self(), ref}}]
-    )
-
-    old_pid = Process.whereis(State)
-    Process.exit(old_pid, :kill)
-
-    assert_receive {:bootstrap_started, ^ref, bootstrap_pid}, 500
-
-    task =
-      Task.async(fn ->
-        State.put(:light, 10_003, %{power: :off, brightness: 1})
+      start_observer!(fn id ->
+        send(owner, {:bootstrap_started, id, self()})
+        receive do: (:finish -> :ok)
       end)
 
-    assert %{power: :off, brightness: 1} == Task.await(task, 100)
-
-    send(bootstrap_pid, {:finish_bootstrap, ref})
-    assert_receive {:bootstrap_finished, ^ref}, 500
-  end
-
-  defmodule BlockingBootstrapStub do
-    def run({sink, ref}) do
-      send(sink, {:bootstrap_started, ref, self()})
-
-      receive do
-        {:finish_bootstrap, ^ref} ->
-          send(sink, {:bootstrap_finished, ref})
-          :ok
-      end
+      %{id: bridge.id}
     end
 
-    def run(_arg), do: :ok
+    test "repeated requests join a running snapshot", %{id: id} do
+      :ok = State.refresh()
+      assert_receive {:bootstrap_started, ^id, worker}
+      :ok = State.refresh()
+      assert %{state: :refreshing} = ImportRefresh.status(id)
+      send(worker, :finish)
+      assert_receive {:bridge_runtime_refresh, ^id, %{state: :ready}}
+      refute_received {:bootstrap_started, _, _}
+    end
+
+    test "a State restart requests fresh readings without blocking writes", %{id: id} do
+      Process.exit(Process.whereis(State), :kill)
+      assert_receive {:bootstrap_started, ^id, worker}, 1_000
+      task = Task.async(fn -> State.put(:light, 10_003, %{power: :off, brightness: 1}) end)
+      assert %{power: :off, brightness: 1} == Task.await(task, 500)
+      send(worker, :finish)
+      assert_receive {:bridge_runtime_refresh, ^id, %{state: :ready}}
+    end
   end
 end

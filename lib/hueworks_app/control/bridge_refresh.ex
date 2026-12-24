@@ -2,22 +2,28 @@ defmodule Hueworks.Control.BridgeRefresh do
   @moduledoc false
 
   alias Hueworks.Control.{Bootstrap, CasetaClient}
-  alias Hueworks.{Repo, RuntimeIO}
+  alias Hueworks.{Bridges, RuntimeIO}
   alias Hueworks.Schemas.Bridge
   alias Hueworks.Subscription
 
-  def run(bridge_id) do
-    if RuntimeIO.disabled?() do
-      :disabled
+  def run(bridge_id), do: run(bridge_id, :refresh)
+  def observe(bridge_id), do: run(bridge_id, :observe)
+
+  defp run(bridge_id, mode) do
+    with :ok <- RuntimeIO.ensure_enabled(),
+         %Bridge{enabled: true} = bridge <- Bridges.get_bridge(bridge_id),
+         true <- mode == :refresh or Bridges.imported?(bridge) do
+      refresh(bridge, mode)
     else
-      refresh(Repo.get(Bridge, bridge_id))
+      {:error, :runtime_io_disabled} -> :disabled
+      _ -> :skipped
     end
   end
 
-  defp refresh(%Bridge{enabled: true} = bridge) do
+  defp refresh(bridge, mode) do
     {stream, bootstrap} = modules(bridge.type)
 
-    with :ok <- refresh_indexes(stream, bridge),
+    with :ok <- refresh_indexes(mode, stream, bridge),
          :ok <- bootstrap.run(bridge) do
       if bridge.type == :caseta, do: CasetaClient.warm(bridge.id)
       :ok
@@ -27,9 +33,10 @@ defmodule Hueworks.Control.BridgeRefresh do
     end
   end
 
-  defp refresh(_bridge), do: :skipped
+  # The subscription is already live; replacing it here would open another gap.
+  defp refresh_indexes(:observe, _, _), do: :ok
 
-  defp refresh_indexes(stream, bridge) do
+  defp refresh_indexes(:refresh, stream, bridge) do
     case Subscription.GenericEventStream.refresh(stream, bridge.id) do
       :ok -> :ok
       _ -> {:error, :indexes}

@@ -16,64 +16,69 @@ defmodule Hueworks.Control.Executor.Convergence do
 
   def register_dispatch(action, %DispatchReceipt{} = receipt, completed_ms, state)
       when is_integer(completed_ms) do
-    if Map.get(action, :attempts, 0) < state.max_retries do
-      dispatch_id = System.unique_integer([:positive, :monotonic])
+    dispatch_id = System.unique_integer([:positive, :monotonic])
 
-      entries =
-        Settlement.entries(
-          action,
-          dispatch_id,
-          receipt,
-          completed_ms,
-          state.settlement_floor_ms,
-          state.settlement_grace_ms
-        )
+    entries =
+      Settlement.entries(
+        action,
+        dispatch_id,
+        receipt,
+        completed_ms,
+        state.settlement_floor_ms,
+        state.settlement_grace_ms
+      )
 
-      case entries do
-        [] ->
-          state
+    case entries do
+      [] ->
+        state
 
-        [first | _] ->
-          state = put_entries(state, entries)
-          schedule_verification(first, completed_ms)
-          state
-      end
-    else
-      state
+      [first | _] ->
+        schedule_verification(first, completed_ms)
+        put_entries(state, entries)
     end
   end
 
-  def handle_verification(dispatch_id, state, append_fun)
-      when is_integer(dispatch_id) and is_function(append_fun, 2) do
-    state = discard_stale_entries(state, dispatch_id)
-
-    case entries_for_dispatch(state, dispatch_id) do
-      [] -> state
-      entries -> verify_when_settled(state, entries, append_fun)
-    end
-  end
-
-  defp verify_when_settled(state, [first | _] = entries, append_fun) do
+  def handle_verification(dispatch_id, state, pending, append_fun) do
+    entries = entries_for_dispatch(state, dispatch_id)
     now = state.now_fn.(:millisecond)
 
-    # All members of a dispatch share its receipt, deadline, and action.
-    if now < first.settle_at do
-      schedule_verification(first, now)
-      state
-    else
-      state = remove_entries(state, entries)
-      light_ids = Enum.map(entries, & &1.light_id)
-      protected = protected_light_ids(state)
+    # Members of a single dispatch share the same deadline and retry budget.
+    case entries do
+      [] ->
+        state
 
-      case recovery_actions_for(first.action, light_ids, now, %{}, :verify, protected) do
-        [] ->
-          Trace.log_convergence_ok(first.action)
+      [first | _] when now < first.settle_at ->
+        schedule_verification(first, now)
+        state
+
+      [first | _] ->
+        state = remove_entries(state, entries)
+
+        # A queued or in-flight command will own its own verification, even if a
+        # repeated press left the desired revision unchanged.
+        remaining =
+          for entry <- entries,
+              Settlement.current?(entry),
+              not MapSet.member?(pending, entry.light_id),
+              do: entry.light_id
+
+        if remaining == [] or Map.get(first.action, :attempts, 0) >= state.max_retries do
           state
+        else
+          verify(state, first.action, remaining, now, append_fun)
+        end
+    end
+  end
 
-        actions ->
-          Trace.log_convergence_retry(first.action, actions)
-          append_fun.(state, actions)
-      end
+  defp verify(state, action, light_ids, now, append_fun) do
+    case recovery_actions_for(action, light_ids, now, %{}, :verify, protected_light_ids(state)) do
+      [] ->
+        Trace.log_convergence_ok(action)
+        state
+
+      actions ->
+        Trace.log_convergence_retry(action, actions)
+        append_fun.(state, actions)
     end
   end
 
@@ -211,19 +216,9 @@ defmodule Hueworks.Control.Executor.Convergence do
     |> Enum.filter(&(&1.dispatch_id == dispatch_id))
   end
 
-  defp discard_stale_entries(state, dispatch_id) do
-    stale_entries =
-      state
-      |> entries_for_dispatch(dispatch_id)
-      |> Enum.reject(&Settlement.current?/1)
-
-    remove_entries(state, stale_entries)
-  end
-
   defp remove_entries(state, entries) do
-    keys = MapSet.new(Enum.map(entries, &{:light, &1.light_id}))
-    settlements = Map.drop(state.settlements, MapSet.to_list(keys))
-    %{state | settlements: settlements}
+    keys = Enum.map(entries, &{:light, &1.light_id})
+    %{state | settlements: Map.drop(state.settlements, keys)}
   end
 
   defp protected_light_ids(state) do

@@ -224,13 +224,6 @@ defmodule HueworksWeb.ApiControllerTest do
   end
 
   test "starts physical-state refresh without waiting for bridge I/O", %{conn: conn, token: token} do
-    original_modules = Application.get_env(:hueworks, :control_state_bootstrap_modules)
-    Application.put_env(:hueworks, :control_state_bootstrap_modules, [])
-
-    on_exit(fn ->
-      restore_app_env(:hueworks, :control_state_bootstrap_modules, original_modules)
-    end)
-
     assert %{"operation" => "physical_state_refresh", "trace_id" => trace_id} =
              conn
              |> api_auth(token)

@@ -14,9 +14,6 @@ config :hueworks, HueworksWeb.Endpoint,
 
 config :logger, level: :warning
 config :phoenix, :plug_init_mode, :runtime
-# State restarts can outlive the sandbox owner. Only bootstrap tests opt in
-# to a transport, using their own stubs rather than a real bridge client.
-config :hueworks, :control_state_bootstrap_modules, []
 config :hueworks, :control_executor_enabled, false
 config :hueworks, :circadian_poll_enabled, false
 config :hueworks, :circadian_poll_interval_ms, 60_000

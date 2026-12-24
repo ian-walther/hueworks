@@ -97,7 +97,7 @@ defmodule Hueworks.Control.Bootstrap.Z2MTest do
         metadata: %{"members" => ["kitchen_strip"]}
       })
 
-    assert :ok == Z2M.run()
+    assert :ok == Z2M.run(bridge)
 
     assert_receive {:publish, client_id_a, topic_a, _payload_a, [qos: 0]}
     assert_receive {:publish, client_id_b, topic_b, _payload_b, [qos: 0]}
@@ -138,7 +138,7 @@ defmodule Hueworks.Control.Bootstrap.Z2MTest do
         reported_max_kelvin: 6500
       })
 
-    assert :ok == Z2M.run()
+    assert :ok == Z2M.run(bridge)
 
     assert_receive {:publish, _client_id, "zigbee2mqtt/field_strip/get", payload, [qos: 0]}
 
@@ -184,7 +184,7 @@ defmodule Hueworks.Control.Bootstrap.Z2MTest do
         reported_max_kelvin: 6500
       })
 
-    task = Task.async(fn -> Z2M.run() end)
+    task = Task.async(fn -> Z2M.run(bridge) end)
 
     refute_receive {:publish, _, _, _, _}, 20
     assert_receive {:subscription_ready, {"zigbee2mqtt/#", 0}}, 200
@@ -219,7 +219,7 @@ defmodule Hueworks.Control.Bootstrap.Z2MTest do
         bridge_id: bridge.id
       })
 
-    assert :ok == Z2M.run()
+    assert :ok == Z2M.run(bridge)
     assert State.get(:light, light.id) == %{power: :on}
   end
 
@@ -289,7 +289,7 @@ defmodule Hueworks.Control.Bootstrap.Z2MTest do
         metadata: %{"members" => ["bar_lower_cabinet", "bar_upper_cabinet"]}
       })
 
-    assert :ok == Z2M.run()
+    assert :ok == Z2M.run(bridge)
 
     assert %{power: :on, brightness: 69, kelvin: 2000} = State.get(:group, group.id)
     assert %{power: :on, brightness: 69, kelvin: 2000} = State.get(:light, lower.id)
@@ -369,7 +369,7 @@ defmodule Hueworks.Control.Bootstrap.Z2MTest do
         metadata: %{"members" => ["mapped_lower_cabinet", "mapped_upper_cabinet"]}
       })
 
-    assert :ok == Z2M.run()
+    assert :ok == Z2M.run(bridge)
 
     assert State.get(:light, lower.id) == %{power: :on, kelvin: 3043}
     assert State.get(:light, upper.id) == %{power: :on, kelvin: 3043}

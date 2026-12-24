@@ -66,13 +66,7 @@ defmodule Hueworks.Control.Planner do
           end)
 
         {group_actions, remaining} =
-          plan_groups(
-            groups,
-            candidate_ids,
-            MapSet.new(ids),
-            desired,
-            context
-          )
+          plan_groups(groups, MapSet.new(ids), MapSet.new(), desired, context)
 
         log_trace(trace, "planner_partition_result",
           bridge_id: bridge_id,
@@ -100,14 +94,8 @@ defmodule Hueworks.Control.Planner do
     actions
   end
 
-  defp plan_groups(
-         groups,
-         candidate_set,
-         remaining_diff,
-         desired,
-         context
-       ) do
-    case pick_group(groups, remaining_diff) do
+  defp plan_groups(groups, remaining_diff, covered, desired, context) do
+    case pick_group(groups, remaining_diff, covered) do
       nil ->
         {[], remaining_diff}
 
@@ -116,7 +104,6 @@ defmodule Hueworks.Control.Planner do
           group_id: group.id,
           bridge_id: group.bridge_id,
           group_light_ids: group.lights |> MapSet.to_list() |> Enum.sort(),
-          candidate_ids: candidate_set |> MapSet.to_list() |> Enum.sort(),
           remaining_diff_ids: remaining_diff |> MapSet.to_list() |> Enum.sort(),
           desired: desired
         )
@@ -126,8 +113,8 @@ defmodule Hueworks.Control.Planner do
         {rest, final_remaining} =
           plan_groups(
             groups,
-            candidate_set,
             updated_remaining,
+            MapSet.union(covered, group.lights),
             desired,
             context
           )
@@ -154,10 +141,18 @@ defmodule Hueworks.Control.Planner do
     end
   end
 
-  defp pick_group(groups, remaining_diff) do
-    groups
-    |> Enum.reject(&MapSet.disjoint?(&1.lights, remaining_diff))
-    |> Enum.max_by(&MapSet.size(&1.lights), fn -> nil end)
+  # A single-light command covers one target without restarting anyone else's fade.
+  # Prefer new coverage, then less overlap, then the larger compatible group.
+  defp pick_group(groups, remaining, covered) do
+    {_, best} =
+      Enum.reduce(groups, {{1, 0, 0}, nil}, fn group, {score, _} = best ->
+        new = MapSet.size(MapSet.intersection(group.lights, remaining))
+        overlap = MapSet.size(MapSet.intersection(group.lights, covered))
+        candidate = {new, -overlap, MapSet.size(group.lights)}
+        if candidate > score, do: {candidate, group}, else: best
+      end)
+
+    best
   end
 
   defp same_temperature_command?(group, %{kelvin: _} = desired, context) do
@@ -200,7 +195,7 @@ defmodule Hueworks.Control.Planner do
     {actionable, reason} =
       cond do
         map_size(desired) == 0 -> {false, :empty_desired}
-        Context.force_dispatch?(context, id) -> {true, :explicit_manual_target}
+        Context.force_dispatch?(context, id) -> {true, :forced_dispatch}
         phase == :dispatch and desired[:power] == :off -> {true, :explicit_off}
         differs?(desired, physical) -> {true, :differs_from_physical}
         true -> {false, :physical_already_matches}
@@ -234,49 +229,23 @@ defmodule Hueworks.Control.Planner do
 
   defp differs?(_desired, _physical), do: true
 
-  defp action_apply_opts(
-         transition_policy,
-         desired,
-         light_ids,
-         physical_by_light
-       ) do
-    cond do
-      transition_policy.duration_ms <= 0 ->
-        %{}
+  defp action_apply_opts(policy, desired, light_ids, physical_by_light) do
+    duration = policy.duration_ms
 
-      transition_policy.scaling != :brightness_delta ->
-        Transition.apply_opts(transition_policy.duration_ms)
-
-      not Transition.brightness_scalable?(desired) ->
-        Transition.apply_opts(transition_policy.duration_ms)
-
-      true ->
-        normalize_light_ids(light_ids)
-        |> Enum.map(fn id ->
-          Transition.brightness_delta_percent(desired, Map.get(physical_by_light, id, %{}))
+    if duration > 0 and policy.scaling == :brightness_delta and
+         Transition.brightness_scalable?(desired) do
+      delta =
+        Enum.reduce(light_ids, 0, fn id, largest ->
+          step = Transition.brightness_delta_percent(desired, physical_by_light[id])
+          max(largest, step || 0)
         end)
-        |> Enum.filter(&is_integer/1)
-        |> case do
-          [] ->
-            Transition.apply_opts(transition_policy.duration_ms)
 
-          deltas ->
-            # A change that does not move brightness keeps the full fade; scaling only
-            # shortens the fade of a dimming step.
-            case Enum.max(deltas) do
-              0 ->
-                Transition.apply_opts(transition_policy.duration_ms)
-
-              max_delta ->
-                round(transition_policy.duration_ms * max_delta / 100)
-                |> Transition.apply_opts()
-            end
-        end
+      # Unknown or unchanged brightness keeps the full fade, e.g. a color change.
+      Transition.apply_opts(if delta > 0, do: round(duration * delta / 100), else: duration)
+    else
+      Transition.apply_opts(duration)
     end
   end
-
-  defp normalize_light_ids(%MapSet{} = light_ids), do: MapSet.to_list(light_ids)
-  defp normalize_light_ids(light_ids) when is_list(light_ids), do: light_ids
 
   defp log_trace(nil, _event, _kv), do: :ok
 

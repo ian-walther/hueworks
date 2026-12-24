@@ -612,9 +612,8 @@ defmodule Hueworks.Subscription.Z2MHandlerTest do
                stale_state
              )
 
-    assert refreshed_state.client_id == state.client_id
-    assert refreshed_state.subscriptions == state.subscriptions
-    assert refreshed_state.subscribed? == state.subscribed?
+    assert refreshed_state.bridge_id == bridge.id
+    assert refreshed_state.base_levels == state.base_levels
     assert %{power: :on, brightness: 50} = State.get(:light, light.id)
   end
 end

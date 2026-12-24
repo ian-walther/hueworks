@@ -29,7 +29,7 @@ defmodule Hueworks.HomeKit.ValueStore do
   @level_characteristics [:brightness, :hue, :saturation, :color_temperature]
   @min_mireds 140
   @max_mireds 500
-  @default_mireds 370
+  @read_defaults %{on: false, brightness: 100, hue: 0.0, saturation: 0.0, color_temperature: 370}
 
   def entity_characteristics, do: @entity_characteristics
 
@@ -69,45 +69,41 @@ defmodule Hueworks.HomeKit.ValueStore do
     :ok
   end
 
-  @doc "Maps a control-state map onto the HomeKit value of a characteristic."
-  def observed_value(:on, state) when is_map(state), do: match?(%{power: :on}, state)
-
-  def observed_value(:brightness, state) when is_map(state) do
-    case state do
-      %{brightness: brightness} when is_number(brightness) -> clamp_brightness(brightness)
-      _ -> 100
+  @doc "The value HomeKit can display, including its required fallback when no reading exists."
+  def observed_value(characteristic, state) do
+    case reading(characteristic, state) do
+      nil -> @read_defaults[characteristic]
+      value -> value
     end
   end
 
-  def observed_value(:hue, state) when is_map(state) do
-    case color_hs(state) do
-      {hue, _saturation} -> hue * 1.0
-      nil -> 0.0
-    end
+  defp reading(:on, %{power: power}) when power in [:on, :off], do: power == :on
+
+  defp reading(:brightness, %{brightness: level}) when is_number(level),
+    do: clamp_brightness(level)
+
+  defp reading(:color_temperature, %{kelvin: kelvin}) when is_number(kelvin) and kelvin > 0,
+    do: kelvin_to_mireds(kelvin)
+
+  defp reading(:hue, state) do
+    with {hue, _} <- color_hs(state), do: hue * 1.0
   end
 
-  def observed_value(:saturation, state) when is_map(state) do
-    case color_hs(state) do
-      {_hue, saturation} -> saturation * 1.0
-      nil -> 0.0
-    end
+  defp reading(:saturation, state) do
+    with {_, saturation} <- color_hs(state), do: saturation * 1.0
   end
 
-  def observed_value(:color_temperature, state) when is_map(state) do
-    case state do
-      %{kelvin: kelvin} when is_number(kelvin) and kelvin > 0 -> kelvin_to_mireds(kelvin)
-      _ -> @default_mireds
-    end
-  end
-
-  def observed_value(_characteristic, _state), do: nil
+  defp reading(_, _), do: nil
 
   @doc """
   Whether the observed state agrees with a value HomeKit wrote. Color round-trips through
   xy and kelvin, so hue, saturation, and mireds compare with a small tolerance.
   """
   def observed_matches?(characteristic, state, value) do
-    case {characteristic, observed_value(characteristic, state)} do
+    case {characteristic, reading(characteristic, state)} do
+      {_, nil} ->
+        false
+
       {:hue, observed} when is_number(observed) and is_number(value) ->
         delta = abs(observed - value)
         min(delta, 360 - delta) <= 2

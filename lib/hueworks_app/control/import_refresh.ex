@@ -1,19 +1,16 @@
 defmodule Hueworks.Control.ImportRefresh do
   @moduledoc """
-  Reconciles a bridge's runtime after a committed import,
-  independently of the caller. One task per bridge runs at a time; another change
-  during a refresh schedules a second pass over the latest model. Failures retry
-  without changing import status.
+  Reconciles a bridge's runtime after import or stream recovery. One task
+  per bridge runs at a time. An import refreshes the subscription and reads
+  observations; a connected stream needs only the latter.
   """
   use GenServer
   require Logger
-  import Ecto.Query, only: [from: 2]
 
+  alias Hueworks.Bridges
   alias Hueworks.Control.BridgeRefresh
   alias Hueworks.DomainEvents
-  alias Hueworks.Repo
   alias Hueworks.RuntimeIO
-  alias Hueworks.Schemas.Bridge
   alias Hueworks.Subscription.Readiness
 
   def start_link(opts \\ []) do
@@ -21,6 +18,14 @@ defmodule Hueworks.Control.ImportRefresh do
   end
 
   def status(bridge_id, server \\ __MODULE__), do: GenServer.call(server, {:status, bridge_id})
+
+  def stream_ready(bridge_id, mode \\ :catch_up) do
+    GenServer.cast(__MODULE__, {:stream_ready, bridge_id, mode})
+  end
+
+  def observe_all(reason) when reason in [:restart, :manual] do
+    GenServer.cast(__MODULE__, {:observe_all, reason})
+  end
 
   def task_supervisor, do: Hueworks.Control.ImportRefresh.Tasks
 
@@ -33,6 +38,7 @@ defmodule Hueworks.Control.ImportRefresh do
      %{
        jobs: %{},
        refresh: Keyword.get(opts, :refresh_fun, &BridgeRefresh.run/1),
+       observe: Keyword.get(opts, :observe_fun, &BridgeRefresh.observe/1),
        tasks: Keyword.get(opts, :task_supervisor, task_supervisor()),
        timeout: Keyword.get(opts, :timeout_ms, 30_000),
        retry: Keyword.get(opts, :retry_ms, 1_000),
@@ -50,18 +56,34 @@ defmodule Hueworks.Control.ImportRefresh do
   end
 
   @impl true
-  def handle_info(:recover, state), do: recover(state)
+  def handle_cast({:stream_ready, id, mode}, state) do
+    case state.jobs[id] do
+      %{kind: :refresh, task: %Task{}} when mode == :join_import ->
+        {:noreply, state}
 
-  def handle_info({:bridge_import_applied, id}, state) do
-    job = Map.get(state.jobs, id, new_job())
-
-    if job.task do
-      {:noreply, put_job(state, id, %{job | again?: true})}
-    else
-      cancel_timer(job.timer)
-      {:noreply, start_job(state, id, new_job())}
+      _ ->
+        {:noreply, request(state, id, :observe)}
     end
   end
+
+  def handle_cast({:observe_all, reason}, state) do
+    # A manual refresh can join a running read. After State loses its tables
+    # even an in-flight snapshot may already have written to them.
+    next =
+      Enum.reduce(imported_ids() || [], state, fn id, acc ->
+        if reason == :manual && acc.jobs[id][:task],
+          do: acc,
+          else: request(acc, id, :observe)
+      end)
+
+    {:noreply, next}
+  end
+
+  @impl true
+  def handle_info(:recover, state), do: recover(state)
+
+  def handle_info({:bridge_import_applied, id}, state),
+    do: {:noreply, request(state, id, :refresh)}
 
   def handle_info({ref, result}, state) when is_reference(ref) do
     case task_job(state, ref) do
@@ -112,28 +134,51 @@ defmodule Hueworks.Control.ImportRefresh do
     end)
   end
 
-  defp new_job, do: %{task: nil, timer: nil, again?: false, attempt: 0, status: nil}
+  defp new_job(kind), do: %{kind: kind, task: nil, timer: nil, next: nil, attempt: 0, status: nil}
 
-  defp recover(state) do
+  defp request(state, id, kind) do
+    case state.jobs[id] do
+      %{task: %Task{}} = job ->
+        # A snapshot started before subscription can miss an event in the gap.
+        # A queued import always includes a new snapshot.
+        next = if job.next == :refresh, do: :refresh, else: kind
+        put_job(state, id, %{job | next: next})
+
+      %{timer: {_, _}} when kind == :observe ->
+        state
+
+      job ->
+        if job, do: cancel_timer(job.timer)
+        start_job(state, id, new_job(kind))
+    end
+  end
+
+  defp imported_ids do
     cond do
-      not state.recover? or RuntimeIO.disabled?() ->
-        {:noreply, state}
+      RuntimeIO.disabled?() ->
+        []
 
-      Readiness.bridges_table_ready?() ->
-        ids =
-          Repo.all(
-            from(b in Bridge,
-              where: b.enabled and b.import_complete,
-              select: b.id
-            )
-          )
-
-        Enum.each(ids, &send(self(), {:bridge_import_applied, &1}))
-        {:noreply, %{state | recover?: false}}
+      not Readiness.bridges_table_ready?() ->
+        nil
 
       true ->
+        for bridge <- Bridges.list_bridges(),
+            bridge.enabled and Bridges.imported?(bridge),
+            do: bridge.id
+    end
+  end
+
+  defp recover(%{recover?: false} = state), do: {:noreply, state}
+
+  defp recover(state) do
+    case imported_ids() do
+      nil ->
         Process.send_after(self(), :recover, 2_000)
         {:noreply, state}
+
+      ids ->
+        next = Enum.reduce(ids, state, &request(&2, &1, :refresh))
+        {:noreply, %{next | recover?: false}}
     end
   end
 
@@ -141,8 +186,8 @@ defmodule Hueworks.Control.ImportRefresh do
     if RuntimeIO.disabled?() do
       report(state, id, job, :disabled)
     else
-      task =
-        Task.Supervisor.async_nolink(state.tasks, fn -> safely_refresh(state.refresh, id) end)
+      run = if job.kind == :refresh, do: state.refresh, else: state.observe
+      task = Task.Supervisor.async_nolink(state.tasks, fn -> safely_refresh(run, id) end)
 
       timer = Process.send_after(self(), {:timeout, id, task.ref}, state.timeout)
       job = %{job | task: task, timer: {timer, task.ref}, attempt: job.attempt + 1}
@@ -163,8 +208,8 @@ defmodule Hueworks.Control.ImportRefresh do
     job = %{job | task: nil, timer: nil}
 
     cond do
-      job.again? ->
-        start_job(state, id, new_job())
+      job.next == :refresh or (job.next == :observe and result == :ok) ->
+        start_job(state, id, new_job(job.next))
 
       result == :ok ->
         report(state, id, job, :ready)
@@ -182,7 +227,7 @@ defmodule Hueworks.Control.ImportRefresh do
           "Bridge runtime refresh retry bridge_id=#{id} attempt=#{job.attempt} reason=#{error} retry_ms=#{delay}"
         )
 
-        report(state, id, %{job | timer: {timer, tag}}, :retrying, error)
+        report(state, id, %{job | timer: {timer, tag}, next: nil}, :retrying, error)
     end
   end
 

@@ -3,7 +3,7 @@ defmodule Hueworks.HouseholdControlBugHuntTest do
 
   alias Hueworks.{ActiveScenes, Api, Scenes}
   alias Hueworks.Control.{Bootstrap, CircadianPoller, DesiredState, LightStateSemantics, State}
-  alias Hueworks.Control.Executor
+  alias Hueworks.Control.{DispatchReceipt, Executor, Planner}
   alias Hueworks.HomeAssistant.Export.{Commands, Messages}
   alias Hueworks.HomeKit.AccessoryGraph
   alias Hueworks.Schemas.{Area, Group, GroupLight, Light}
@@ -241,6 +241,156 @@ defmodule Hueworks.HouseholdControlBugHuntTest do
       end
 
     assert counts == [0, 1, 1]
+  end
+
+  test "a queued first attempt cannot affect a return to the observed scene", ctx do
+    server = use_executor(now_fn: fn _ -> 1000 end)
+    light = ctx.light
+    bright = scene(ctx, "Bright", 90)
+    State.put(:light, light.id, %{power: :on, brightness: 90, kelvin: 3000})
+    dim = DesiredState.put(:light, light.id, %{power: :on, brightness: 25, kelvin: 3000})
+
+    [action] = Planner.plan_area(ctx.area.id, %{{:light, light.id} => dim})
+    assert :ok = Executor.enqueue([Map.put(action, :not_before, 61_000)], server: server)
+
+    assert Executor.stats(server).queues[light.bridge_id] == 1
+    assert {:ok, %{plan: %{action_count: 0}}} = Api.activate_scene(bright.id)
+  end
+
+  for phase <- [:in_flight, :settling, :awaiting_retry] do
+    test "switching back to the last observed scene supersedes a dim command while #{phase}",
+         ctx do
+      owner = self()
+
+      dispatch = fn action ->
+        send(owner, {:sent, self(), action.desired})
+
+        receive do
+          :ack -> :ok
+          :reply_lost -> {:error, {:http_error, :closed}}
+        end
+      end
+
+      server =
+        use_executor(dispatch_fun: dispatch, settlement_floor_ms: 60_000, backoff_ms: 60_000)
+
+      bright = scene(ctx, "Bright", 90)
+      dim = scene(ctx, "Dim", 25)
+      State.put(:light, ctx.light.id, %{power: :on, brightness: 90, kelvin: 3000})
+      assert {:ok, %{plan: %{action_count: 0}}} = Api.activate_scene(bright.id)
+      assert {:ok, _} = Api.activate_scene(dim.id)
+      assert_receive {:sent, worker, %{brightness: 25}}, 1_000
+
+      case unquote(phase) do
+        :in_flight ->
+          :ok
+
+        :settling ->
+          send(worker, :ack)
+          assert Executor.stats(server).settlements == 1
+
+        :awaiting_retry ->
+          send(worker, :reply_lost)
+          assert Executor.stats(server).queues[ctx.light.bridge_id] == 1
+      end
+
+      # No new event yet. This 90% reading predates the pending 25% command.
+      assert {:ok, receipt} = Api.activate_scene(bright.id)
+      if unquote(phase) == :in_flight, do: send(worker, :ack)
+      assert receipt.plan.action_count == 1
+      assert_receive {:sent, replacement, %{brightness: 90}}, 1_000
+      send(replacement, :ack)
+    end
+  end
+
+  test "presence reversing mid-fade cannot interrupt the other member of a scene group",
+       %{area: area, light: desk} do
+    owner = self()
+
+    server =
+      use_executor(
+        dispatch_fun: fn action ->
+          send(owner, {:sent, action})
+          {:ok, DispatchReceipt.new(action.apply_opts.transition_ms)}
+        end
+      )
+
+    other =
+      Repo.insert!(%Light{
+        source: :hue,
+        source_id: "2",
+        bridge_id: desk.bridge_id,
+        name: "Corner",
+        area_id: area.id,
+        supports_temp: true
+      })
+
+    group = pair_group("3", area.id, desk)
+    Repo.insert!(%GroupLight{group_id: group.id, light_id: other.id})
+
+    input =
+      Repo.insert!(%Hueworks.Schemas.PresenceInput{
+        area_id: area.id,
+        name: "Desk",
+        occupied: true
+      })
+
+    {:ok, target} =
+      Scenes.create_manual_light_state("Low", %{"brightness" => "40", "temperature" => "3000"})
+
+    {:ok, scene} = Scenes.create_scene(%{name: "Work", area_id: area.id})
+
+    {:ok, _} =
+      Scenes.replace_scene_components(scene, [
+        %{
+          name: "Office",
+          light_ids: [desk.id, other.id],
+          light_state_id: to_string(target.id),
+          light_defaults: %{desk.id => :follow_presence},
+          light_presence_inputs: %{desk.id => input.id}
+        }
+      ])
+
+    assert {:ok, _, _} = Scenes.activate_scene(scene.id, transition_ms: 60_000)
+    assert_receive {:sent, %{type: :group, apply_opts: %{transition_ms: 60_000}}}, 1_000
+    assert Executor.stats(server).settlements == 2
+    before = :sys.get_state(server).settlements[{:light, other.id}]
+    State.put(:light, desk.id, %{power: :on, brightness: 40, kelvin: 3000})
+
+    desk_id = desk.id
+
+    for {occupied, power} <- [{false, :off}, {true, :on}] do
+      assert {:ok, _} =
+               Hueworks.PresenceInputs.set_occupied(input.id, occupied,
+                 refresh_home_assistant: false
+               )
+
+      assert_receive {:sent,
+                      %{
+                        type: :light,
+                        id: ^desk_id,
+                        desired: %{power: ^power},
+                        operation: %{origin: :presence}
+                      }},
+                     1_000
+
+      assert Executor.stats(server).settlements == 2
+      assert :sys.get_state(server).settlements[{:light, other.id}] == before
+    end
+
+    refute_received {:sent, _}
+  end
+
+  defp use_executor(opts) do
+    server = start_supervised!({Executor, [name: nil] ++ opts})
+
+    for {key, value} <- [control_executor_enabled: true, control_executor_server: server] do
+      previous = Application.get_env(:hueworks, key)
+      Application.put_env(:hueworks, key, value)
+      on_exit(fn -> restore_app_env(:hueworks, key, previous) end)
+    end
+
+    server
   end
 
   test "HH-SCENE-1: a tick that already read the active scene cannot overwrite a newer activation",

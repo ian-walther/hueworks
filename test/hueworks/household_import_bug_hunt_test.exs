@@ -2,11 +2,13 @@ defmodule Hueworks.HouseholdImportBugHuntTest do
   use Hueworks.DataCase, async: false
 
   alias Hueworks.Control.{DesiredState, GroupState, Indexes, State}
-  alias Hueworks.HomeKit.{AccessoryGraph, Bridge}
+  alias Hueworks.HomeAssistant.Export.Messages
+  alias Hueworks.HomeKit.{AccessoryGraph, Bridge, ValueStore}
   alias Hueworks.{Bridges, Groups, Import}
   alias Hueworks.Import.Normalize.{HomeAssistant, Hue}
   alias Hueworks.Import.{NormalizeFromDb, Plan, ReimportPlan, ReviewPlan}
   alias Hueworks.Schemas.{Area, BridgeImport, Group, Light}
+  alias HueworksWeb.LightsLive.DisplayState
 
   setup do
     bridge =
@@ -90,7 +92,7 @@ defmodule Hueworks.HouseholdImportBugHuntTest do
 
     for light <- [one, three] do
       Hueworks.Control.DesiredState.put(:light, light.id, %{power: :on})
-      Hueworks.Control.State.put(:light, light.id, %{power: :on})
+      State.put(:light, light.id, %{power: :on})
     end
 
     assert {:ok, _} = Hueworks.Api.control_entity(:group, group.id, %{"power" => "off"})
@@ -301,6 +303,42 @@ defmodule Hueworks.HouseholdImportBugHuntTest do
     GroupState.refresh_memberships(native_indexes, native)
     assert State.get(:group, group.id) == %{power: :on, brightness: 60, kelvin: 5000}
     assert State.group_report(group.id) == %{power: :on}
+  end
+
+  test "an HA group snapshot fills gaps from already observed native members", %{bridge: hue} do
+    {ha, group, hidden} = mixed_group(hue)
+    State.put(:light, hidden.canonical_light_id, %{power: :on, brightness: 42})
+
+    # The native light isn't a local HA observation. The template is unavailable.
+    get = fn _, _, _ ->
+      body =
+        Jason.encode!([
+          %{entity_id: "light.template", state: "unavailable", attributes: %{}},
+          %{entity_id: group.source_id, state: "off", attributes: %{}}
+        ])
+
+      {:ok, %HTTPoison.Response{status_code: 200, body: body}}
+    end
+
+    assert :ok = Hueworks.Control.Bootstrap.HomeAssistant.run(ha, http_get: get)
+    assert State.group_report(group.id) == %{power: :off}
+    assert State.get(:group, group.id) == %{power: :off, brightness: 42}
+
+    assert {:ok, %{physical_state: %{"power" => "off", "brightness" => 42}}} =
+             Hueworks.Api.group(group.id)
+
+    assert %{power: :off, brightness: 42} =
+             DisplayState.build_group_state([group])[group.id]
+
+    assert {:ok, 42} =
+             ValueStore.get_value(
+               kind: :group,
+               id: group.id,
+               characteristic: :brightness
+             )
+
+    assert %{"state" => "OFF", "brightness" => 42} =
+             Messages.light_state_payload(:group, group)
   end
 
   test "an open Hue stream picks up HA links on import and lets go on removal", %{bridge: hue} do
@@ -566,9 +604,15 @@ defmodule Hueworks.HouseholdImportBugHuntTest do
             entity_id: "light.wrapper",
             unique_id: "ha-1",
             platform: "hue",
+            supported_color_modes: ["brightness"],
             device: %{connections: [["mac", "aa:bb:cc:00:00:01"]]}
           },
-          %{entity_id: "light.template", unique_id: "ha-2", platform: "template"}
+          %{
+            entity_id: "light.template",
+            unique_id: "ha-2",
+            platform: "template",
+            supported_color_modes: ["brightness"]
+          }
         ],
         group_entities: [%{entity_id: "light.pair", unique_id: "pair", members: members}]
       })

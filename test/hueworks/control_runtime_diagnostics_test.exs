@@ -6,16 +6,6 @@ defmodule Hueworks.ControlRuntimeDiagnosticsTest do
   alias Hueworks.Control.State
   alias Hueworks.Control.TraceBuffer
 
-  defmodule RefreshBootstrapStub do
-    def run(owner) do
-      send(owner, {:refresh_bootstrap_started, self()})
-
-      receive do
-        :finish_refresh_bootstrap -> :ok
-      end
-    end
-  end
-
   setup do
     TraceBuffer.clear()
     :ok
@@ -102,23 +92,26 @@ defmodule Hueworks.ControlRuntimeDiagnosticsTest do
     assert %{action_count: 150, bridge_count: 3} = TraceBuffer.trace_summary("api-large-plan-1")
   end
 
-  test "physical refresh schedules the existing bootstrap process without blocking the caller" do
-    # A refresh coalesces with an in-flight bootstrap. Join it before installing the probe.
-    await_bootstrap()
-    original_modules = Application.get_env(:hueworks, :control_state_bootstrap_modules)
+  test "physical refresh schedules each imported bridge without blocking the caller" do
+    owner = self()
 
-    Application.put_env(:hueworks, :control_state_bootstrap_modules, [
-      {RefreshBootstrapStub, self()}
-    ])
+    bridge =
+      insert_bridge!(%{
+        type: :hue,
+        name: "Studio",
+        host: "hue.invalid",
+        credentials: %{"api_key" => "test"},
+        import_complete: true
+      })
 
-    on_exit(fn ->
-      restore_app_env(:hueworks, :control_state_bootstrap_modules, original_modules)
+    start_observer!(fn id ->
+      send(owner, {:refresh_started, id, self()})
+      receive do: (:finish -> :ok)
     end)
 
     assert :ok = State.refresh()
-    assert_receive {:refresh_bootstrap_started, bootstrap_pid}
-    Application.put_env(:hueworks, :control_state_bootstrap_modules, [])
-    send(bootstrap_pid, :finish_refresh_bootstrap)
-    await_bootstrap()
+    assert_receive {:refresh_started, id, worker}
+    assert id == bridge.id
+    send(worker, :finish)
   end
 end

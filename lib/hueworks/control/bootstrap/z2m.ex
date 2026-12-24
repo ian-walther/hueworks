@@ -1,8 +1,6 @@
 defmodule Hueworks.Control.Bootstrap.Z2M do
   @moduledoc false
 
-  import Ecto.Query, only: [from: 2]
-
   require Logger
 
   alias Hueworks.Control.Bootstrap.Observations
@@ -10,18 +8,11 @@ defmodule Hueworks.Control.Bootstrap.Z2M do
   alias Hueworks.Control.StateParser
   alias Hueworks.Control.Z2MConfig
   alias Hueworks.Control.Z2MTopology
-  alias Hueworks.Repo
   alias Hueworks.Schemas.{Bridge, Group, Light}
 
   @connection_timeout 3_000
   @subscription_timeout 3_000
   @collect_timeout 2_000
-
-  def run do
-    bridges = Repo.all(from(b in Bridge, where: b.type == :z2m and b.enabled == true))
-    Enum.each(bridges, &run/1)
-    :ok
-  end
 
   def run(%Bridge{} = bridge) do
     with :ok <- Hueworks.RuntimeIO.ensure_enabled() do

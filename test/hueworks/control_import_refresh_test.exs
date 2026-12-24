@@ -1,7 +1,7 @@
 defmodule Hueworks.Control.ImportRefreshTest do
   use Hueworks.DataCase, async: false
 
-  alias Hueworks.Control.{BridgeRefresh, ImportRefresh}
+  alias Hueworks.Control.{BridgeRefresh, ImportRefresh, State}
   alias Hueworks.DomainEvents
 
   setup do
@@ -55,6 +55,78 @@ defmodule Hueworks.Control.ImportRefreshTest do
     send(second, :finish)
     assert_receive {:bridge_runtime_refresh, 1, %{state: :ready}}, 1_000
     refute_receive {:started, 1, _}, 30
+  end
+
+  test "a reconnect cannot downgrade a pending import or interrupt a running snapshot" do
+    owner = self()
+
+    work = fn kind ->
+      fn id ->
+        send(owner, {kind, id, self()})
+        receive do: (:finish -> :ok)
+      end
+    end
+
+    runtime(work.(:import), name: ImportRefresh, observe_fun: work.(:snapshot))
+    ImportRefresh.stream_ready(1)
+    assert_receive {:snapshot, 1, first}
+    DomainEvents.bridge_import_applied(1)
+    ImportRefresh.stream_ready(1)
+    assert %{state: :refreshing} = ImportRefresh.status(1)
+    refute_received {:import, 1, _}
+    send(first, :finish)
+    assert_receive {:import, 1, second}
+    send(second, :finish)
+    assert_receive {:bridge_runtime_refresh, 1, %{state: :ready}}
+    refute_received {:snapshot, 1, _}
+  end
+
+  test "a real disconnect during an import still requires a catch-up read" do
+    owner = self()
+
+    runtime(
+      fn _ ->
+        send(owner, {:reading, self()})
+        receive do: (:finish -> :ok)
+      end,
+      name: ImportRefresh,
+      observe_fun: fn id ->
+        send(owner, {:snapshot, id})
+        :ok
+      end
+    )
+
+    DomainEvents.bridge_import_applied(1)
+    assert_receive {:reading, task}
+    ImportRefresh.stream_ready(1, :join_import)
+    ImportRefresh.stream_ready(1)
+    assert %{state: :refreshing} = ImportRefresh.status(1)
+    refute_received {:snapshot, _}
+    send(task, :finish)
+    assert_receive {:snapshot, 1}
+    assert_receive {:bridge_runtime_refresh, 1, %{state: :ready}}
+    refute_received {:snapshot, _}
+  end
+
+  test "stream readiness does not replace a failed import retry with a read-only pass" do
+    owner = self()
+
+    runtime(
+      fn id ->
+        send(owner, {:import, id})
+        {:error, :indexes}
+      end,
+      name: ImportRefresh,
+      retry_ms: 100,
+      observe_fun: fn id -> send(owner, {:snapshot, id}) end
+    )
+
+    DomainEvents.bridge_import_applied(1)
+    assert_receive {:import, 1}
+    assert_receive {:bridge_runtime_refresh, 1, %{state: :retrying}}
+    ImportRefresh.stream_ready(1)
+    assert_receive {:import, 1}, 1_000
+    refute_received {:snapshot, 1}
   end
 
   test "calibration does not schedule import hydration or restart a subscription" do
@@ -213,6 +285,105 @@ defmodule Hueworks.Control.ImportRefreshTest do
 
     assert_receive {:recovered, ^id}, 1_000
     assert_receive {:bridge_runtime_refresh, ^id, %{state: :ready}}, 1_000
+  end
+
+  test "a connected bridge without any imported inventory needs no observation job" do
+    bridge =
+      insert_bridge!(%{
+        type: :z2m,
+        name: "New",
+        host: "unused.invalid",
+        credentials: %{"base_topic" => "test"},
+        import_complete: false
+      })
+
+    assert :skipped = BridgeRefresh.observe(bridge.id)
+  end
+
+  test "refresh requests before migrations do not crash the coordinator" do
+    # This schema change rolls back with the sandbox transaction.
+    Ecto.Adapters.SQL.query!(Repo, "ALTER TABLE bridges RENAME TO pending_bridges")
+    server = runtime(fn _ -> :ok end, name: ImportRefresh)
+
+    assert :ok = State.refresh()
+    assert :ok = ImportRefresh.observe_all(:restart)
+    assert ImportRefresh.status(1, server) == nil
+  end
+
+  test "physical refresh includes a bridge with entities even without an import marker" do
+    bridge =
+      insert_bridge!(%{
+        type: :hue,
+        name: "Populated",
+        host: "unused.invalid",
+        credentials: %{"api_key" => "key"},
+        import_complete: false
+      })
+
+    id = bridge.id
+
+    Repo.insert!(%Hueworks.Schemas.Light{
+      source: :hue,
+      source_id: "1",
+      name: "Desk",
+      bridge_id: id
+    })
+
+    owner = self()
+
+    runtime(fn _ -> :ok end,
+      name: ImportRefresh,
+      observe_fun: fn id ->
+        send(owner, {:snapshot, id})
+        :ok
+      end
+    )
+
+    State.refresh()
+    assert_receive {:snapshot, ^id}, 500
+  end
+
+  test "physical refresh includes Caseta and runs independently of a stalled Hue read" do
+    hue =
+      insert_bridge!(%{
+        type: :hue,
+        name: "Hue",
+        host: "hue.invalid",
+        credentials: %{"api_key" => "key"},
+        import_complete: true
+      })
+
+    caseta =
+      insert_bridge!(%{
+        type: :caseta,
+        name: "Caseta",
+        host: "caseta.invalid",
+        credentials: %{
+          "cert_path" => "test-cert",
+          "key_path" => "test-key",
+          "cacert_path" => "test-ca"
+        },
+        import_complete: true
+      })
+
+    owner = self()
+    hue_id = hue.id
+    caseta_id = caseta.id
+
+    runtime(fn _ -> flunk("physical refresh should not replace any connection") end,
+      name: ImportRefresh,
+      observe_fun: fn id ->
+        send(owner, {:observing, id, self()})
+        if id == hue_id, do: receive(do: (:done -> :ok)), else: :ok
+      end
+    )
+
+    assert :ok = State.refresh()
+    assert_receive {:observing, ^caseta_id, _}, 500
+    assert_receive {:observing, ^hue_id, worker}
+    assert_receive {:bridge_runtime_refresh, ^caseta_id, %{state: :ready}}
+    send(worker, :done)
+    assert_receive {:bridge_runtime_refresh, ^hue_id, %{state: :ready}}
   end
 
   test "supervision cancels orphan tasks when the coordinator is killed" do

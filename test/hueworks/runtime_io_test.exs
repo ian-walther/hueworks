@@ -1,18 +1,15 @@
 defmodule Hueworks.RuntimeIOTest do
   use Hueworks.DataCase, async: false
 
+  alias Hueworks.Control.ImportRefresh
   alias Hueworks.Import.Pipeline
   alias Hueworks.RuntimeIO
 
   setup do
     previous = Application.get_env(:hueworks, :runtime_io_disabled)
-    previous_bootstrap = Application.get_env(:hueworks, :control_state_bootstrap_modules)
-    previous_pid = Application.get_env(:hueworks, :runtime_io_test_pid)
 
     on_exit(fn ->
       restore_app_env(:hueworks, :runtime_io_disabled, previous)
-      restore_app_env(:hueworks, :control_state_bootstrap_modules, previous_bootstrap)
-      restore_app_env(:hueworks, :runtime_io_test_pid, previous_pid)
     end)
 
     :ok
@@ -62,12 +59,21 @@ defmodule Hueworks.RuntimeIOTest do
 
   test "physical-state bootstrap is inert while runtime I/O is disabled" do
     Application.put_env(:hueworks, :runtime_io_disabled, true)
-    Application.put_env(:hueworks, :control_state_bootstrap_modules, [__MODULE__.BootstrapProbe])
-    Application.put_env(:hueworks, :runtime_io_test_pid, self())
 
+    bridge =
+      insert_bridge!(%{
+        type: :hue,
+        name: "Hue",
+        host: "hue.invalid",
+        credentials: %{"api_key" => "key"},
+        import_complete: true
+      })
+
+    owner = self()
+    start_observer!(fn _ -> send(owner, :bootstrap_ran) end)
     assert :ok = Hueworks.Control.State.refresh()
-    assert :sys.get_state(Hueworks.Control.State).bootstrap_pid == nil
-    refute_receive :bootstrap_ran, 30
+    assert ImportRefresh.status(bridge.id) == nil
+    refute_received :bootstrap_ran
   end
 
   test "hardware smoke refuses to run while runtime I/O is disabled" do
@@ -78,11 +84,5 @@ defmodule Hueworks.RuntimeIOTest do
                  fn ->
                    Hueworks.HardwareSmoke.run!("kitchen_accent_pico")
                  end
-  end
-
-  defmodule BootstrapProbe do
-    def run do
-      send(Application.fetch_env!(:hueworks, :runtime_io_test_pid), :bootstrap_ran)
-    end
   end
 end

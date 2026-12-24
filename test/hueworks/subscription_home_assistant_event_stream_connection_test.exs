@@ -320,7 +320,7 @@ defmodule Hueworks.Subscription.HomeAssistantEventStream.ConnectionTest do
 
     assert {:reply, {:text, call_service_json}, call_service_state} =
              Connection.handle_frame(
-               {:text, Jason.encode!(%{"type" => "result", "success" => true})},
+               {:text, Jason.encode!(%{"type" => "result", "id" => 1, "success" => true})},
                state_changed_state
              )
 

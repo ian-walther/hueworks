@@ -41,6 +41,7 @@ defmodule Hueworks.Subscription.Z2MEventStream.Connection do
       [
         client_id: subscription_client_id(bridge.id),
         handler: {__MODULE__.Handler, [bridge.id, config.base_topic]},
+        subscriptions: [{"#{config.base_topic}/#", 0}],
         server: {Tortoise.Transport.Tcp, host: String.to_charlist(bridge.host), port: config.port}
       ]
       |> Keyword.merge(Z2MConfig.tortoise_auth_opts(config))
@@ -76,6 +77,7 @@ defmodule Hueworks.Subscription.Z2MEventStream.Connection do
     use Tortoise.Handler
 
     alias Hueworks.Control.GroupState
+    alias Hueworks.Control.ImportRefresh
     alias Hueworks.Control.Indexes
     alias Hueworks.Control.StateParser
     alias Hueworks.Control.Z2MTopology
@@ -89,32 +91,29 @@ defmodule Hueworks.Subscription.Z2MEventStream.Connection do
       {:ok,
        Map.merge(indexes, %{
          bridge_id: bridge_id,
-         client_id:
-           Hueworks.Subscription.Z2MEventStream.Connection.subscription_client_id(bridge_id),
-         base_topic: base_topic,
          base_levels: Z2MTopology.base_levels(base_topic),
-         last_refresh_at: System.monotonic_time(:millisecond),
-         subscriptions: [{"#{base_topic}/#", 0}],
-         subscribed?: false
+         subscribed?: false,
+         last_refresh_at: System.monotonic_time(:millisecond)
        })}
     end
 
-    def connection(:up, state) do
-      client_id = state.client_id
-
-      case Tortoise.Connection.subscribe(client_id, state.subscriptions) do
-        {:ok, _ref} ->
-          {:ok, %{state | subscribed?: true}}
-
-        {:error, _reason} ->
-          {:ok, %{state | subscribed?: false}}
-      end
+    # The first session is clean. An import already reads every device through
+    # its own subscribed MQTT client when it replaces this one.
+    def subscription(:up, _topic_filter, %{subscribed?: false} = state) do
+      ImportRefresh.stream_ready(state.bridge_id, :join_import)
+      {:ok, %{state | subscribed?: true}}
     end
 
-    def connection(:down, state), do: {:ok, %{state | subscribed?: false}}
-    def connection(_status, state), do: {:ok, state}
-
     def subscription(_status, _topic_filter, state), do: {:ok, state}
+
+    # A resumed session has no SUBACK. Catch up once per reconnect, whether
+    # or not Tortoise has to re-subscribe. The reader waits for its own SUBACK.
+    def connection(:up, %{subscribed?: true} = state) do
+      ImportRefresh.stream_ready(state.bridge_id)
+      {:ok, state}
+    end
+
+    def connection(_status, state), do: {:ok, state}
 
     def handle_message(topic_levels, payload, state) do
       with entity_source_id when is_binary(entity_source_id) <-
@@ -132,7 +131,7 @@ defmodule Hueworks.Subscription.Z2MEventStream.Connection do
       state = if Indexes.stale?(state, state.bridge_id), do: reload(state), else: state
 
       case lookup_and_put(entity_source_id, payload, state) do
-        {:hit, state} -> state
+        :hit -> state
         :miss -> maybe_refresh_and_retry(entity_source_id, payload, state)
       end
     end
@@ -151,28 +150,23 @@ defmodule Hueworks.Subscription.Z2MEventStream.Connection do
       else
         refreshed = reload(state)
 
-        case lookup_and_put(entity_source_id, payload, refreshed) do
-          {:hit, refreshed} -> refreshed
-          :miss -> refreshed
-        end
+        lookup_and_put(entity_source_id, payload, refreshed)
+        refreshed
       end
     end
 
     defp lookup_and_put(entity_source_id, payload, state) do
-      case Map.get(state.lights, entity_source_id) do
+      case state.lights[entity_source_id] || state.groups[entity_source_id] do
         %Light{} = light ->
           GroupState.observe_light(state, light.id, StateParser.z2m_state(payload, light))
-          {:hit, state}
+          :hit
+
+        %Group{} = group ->
+          maybe_put_group(group, payload, state)
+          :hit
 
         nil ->
-          case Map.get(state.groups, entity_source_id) do
-            %Group{} = group ->
-              maybe_put_group(group, payload, state)
-              {:hit, state}
-
-            nil ->
-              :miss
-          end
+          :miss
       end
     end
 

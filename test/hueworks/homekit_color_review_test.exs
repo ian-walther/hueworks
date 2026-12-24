@@ -79,6 +79,39 @@ defmodule Hueworks.HomeKitColorReviewTest do
     %{area: area, bridge: bridge, light: light, initial: initial}
   end
 
+  test "switching from color to warm white waits for a real temperature reading", %{light: light} do
+    :ok = write(light, :color_temperature, 370)
+    :ok = Writer.flush()
+
+    # A brightness report while the light is still in XY mode has no temperature.
+    ValueCache.reconcile(:light, light.id, State.put(:light, light.id, %{brightness: 60}))
+    intermediate = State.put(:light, light.id, %{kelvin: 4000})
+    ValueCache.reconcile(:light, light.id, intermediate)
+
+    assert {:ok, 370} =
+             ValueStore.get_value(kind: :light, id: light.id, characteristic: :color_temperature)
+
+    ValueCache.reconcile(:light, light.id, State.put(:light, light.id, %{kelvin: 2700}))
+    assert ValueCache.get(:light, light.id, :color_temperature) == :miss
+  end
+
+  test "an incomplete group reading cannot acknowledge missing HomeKit characteristics" do
+    for {key, default} <- [
+          on: false,
+          brightness: 100,
+          hue: 0.0,
+          saturation: 0.0,
+          color_temperature: 370
+        ] do
+      assert ValueStore.observed_value(key, %{}) == default
+      sparse = if key == :on, do: %{brightness: 30}, else: %{power: :on}
+      refute ValueStore.observed_matches?(key, sparse, default)
+    end
+
+    assert ValueStore.observed_matches?(:on, %{power: :off}, false)
+    assert ValueStore.observed_matches?(:brightness, %{brightness: 100}, 100)
+  end
+
   test "a confirmed temperature supersedes cached color from an earlier completed write", %{
     light: light
   } do

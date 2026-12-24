@@ -74,6 +74,17 @@ defmodule Hueworks.Control.Executor do
   end
 
   @doc """
+  Lights whose last observation may predate a write. Unlike stats, this never waits
+  for a bridge. A queued retry may have already changed the light despite a
+  lost reply. A queued first attempt hasn't, and dispatch checks its revision.
+  """
+  def unsettled_light_ids do
+    if enabled?(), do: GenServer.call(default_server(), :unsettled_light_ids), else: MapSet.new()
+  catch
+    :exit, _ -> MapSet.new()
+  end
+
+  @doc """
   Reports queue lengths, rates, pacing clocks, and the settlement count. While a request
   is in flight the reply waits until none is, so it reflects what the dispatch left
   behind; the executor goes on accepting commands meanwhile.
@@ -140,6 +151,14 @@ defmodule Hueworks.Control.Executor do
   end
 
   @impl true
+  def handle_call(:unsettled_light_ids, _from, state) do
+    retries = Enum.filter(queued_actions(state), &(&1.attempts > 0))
+    sent = covered_light_ids(in_flight_actions(state) ++ retries)
+    unsettled = Enum.into(state.settlements, sent, fn {_, entry} -> entry.light_id end)
+    {:reply, unsettled, state}
+  end
+
+  @impl true
   def handle_call(:stats, from, state) do
     if map_size(state.in_flight) == 0 do
       {:reply, stats_reply(state), state}
@@ -184,8 +203,15 @@ defmodule Hueworks.Control.Executor do
 
   @impl true
   def handle_info({:verify_settlement, dispatch_id}, state) do
+    pending =
+      state
+      |> queued_actions()
+      |> Kernel.++(in_flight_actions(state))
+      |> Enum.filter(&DesiredState.action_current?/1)
+      |> covered_light_ids()
+
     state =
-      Convergence.handle_verification(dispatch_id, state, fn state, actions ->
+      Convergence.handle_verification(dispatch_id, state, pending, fn state, actions ->
         state
         |> enqueue_actions(actions, :append)
         |> schedule_next()
@@ -214,9 +240,8 @@ defmodule Hueworks.Control.Executor do
     # A stale incoming action is replanned only for lights that nothing queued and nothing
     # current in this batch already covers (see `Convergence.stale_recovery_actions/3`).
     covered =
-      state.queues
-      |> Map.values()
-      |> Enum.flat_map(&:queue.to_list/1)
+      state
+      |> queued_actions()
       |> Kernel.++(current)
       |> covered_light_ids()
 
@@ -281,33 +306,19 @@ defmodule Hueworks.Control.Executor do
   # revision check at dispatch and is replanned there.
   defp replace_queued_targets(existing_queue, incoming_actions) do
     incoming_by_target = Map.new(incoming_actions, &{action_target(&1), &1})
-    incoming_targets = incoming_by_target |> Map.keys() |> MapSet.new()
 
-    {queued_actions, remaining_targets} =
+    {replaced, remaining} =
       existing_queue
       |> :queue.to_list()
-      |> Enum.reduce({[], incoming_targets}, fn existing, {actions_acc, targets_acc} ->
-        target = action_target(existing)
-
-        cond do
-          MapSet.member?(targets_acc, target) ->
-            replacement = replace_action(existing, Map.fetch!(incoming_by_target, target))
-            {[replacement | actions_acc], MapSet.delete(targets_acc, target)}
-
-          true ->
-            {[existing | actions_acc], targets_acc}
+      |> Enum.map_reduce(incoming_by_target, fn existing, pending ->
+        case Map.pop(pending, action_target(existing)) do
+          {nil, _} -> {existing, pending}
+          {incoming, rest} -> {replace_action(existing, incoming), rest}
         end
       end)
 
-    appended_actions =
-      Enum.filter(incoming_actions, fn action ->
-        MapSet.member?(remaining_targets, action_target(action))
-      end)
-
-    queued_actions
-    |> Enum.reverse()
-    |> Kernel.++(appended_actions)
-    |> Enum.reduce(:queue.new(), &:queue.in/2)
+    appended = Enum.filter(incoming_actions, &Map.has_key?(remaining, action_target(&1)))
+    :queue.from_list(replaced ++ appended)
   end
 
   # A delayed ordinary plan for the same revision must not clear a pending
@@ -322,6 +333,9 @@ defmodule Hueworks.Control.Executor do
   defp replace_action(_pending, incoming), do: incoming
 
   defp action_target(action), do: {Map.get(action, :type), Map.get(action, :id)}
+
+  defp queued_actions(state), do: Enum.flat_map(state.queues, fn {_, q} -> :queue.to_list(q) end)
+  defp in_flight_actions(state), do: Enum.map(state.in_flight, fn {_, entry} -> entry.action end)
 
   defp covered_light_ids(actions) do
     actions

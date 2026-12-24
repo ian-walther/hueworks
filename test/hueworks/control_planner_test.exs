@@ -1,6 +1,5 @@
 defmodule Hueworks.Control.PlannerTest do
   use Hueworks.DataCase, async: false
-  import Ecto.Query, only: [from: 2]
 
   alias Hueworks.Control.Planner.Action
   alias Hueworks.Control.Planner.Context
@@ -13,19 +12,11 @@ defmodule Hueworks.Control.PlannerTest do
   setup do
     Repo.delete_all(AppSetting)
 
-    if :ets.whereis(:hueworks_desired_state) != :undefined do
-      :ets.delete_all_objects(:hueworks_desired_state)
-    end
-
-    if :ets.whereis(:hueworks_control_state) != :undefined do
-      :ets.delete_all_objects(:hueworks_control_state)
-    end
-
     :ok
   end
 
   test "planner action omits empty optional values" do
-    context = %Hueworks.Control.Planner.Context{area_id: 1}
+    context = %Context{area_id: 1}
 
     assert Action.new({:light, 1}, 10, %{power: :on}, [1], %{}, context) == %{
              area_id: 1,
@@ -107,6 +98,54 @@ defmodule Hueworks.Control.PlannerTest do
            ] = actions
 
     assert group_id == group_big.id
+  end
+
+  test "an overlapping group must earn its dispatch by covering remaining targets" do
+    area = Repo.insert!(%Area{name: "Kitchen"})
+    bridge = insert_bridge!(%{name: "Hue", type: :hue, host: "hue.invalid", credentials: %{}})
+    lights = for n <- 1..6, do: insert_light(area, bridge, to_string(n))
+
+    group = fn name, members ->
+      group = insert_group(area, bridge, name)
+      for index <- members, do: insert_group_light(group, Enum.at(lights, index - 1))
+      group.id
+    end
+
+    ceiling = group.("Ceiling", [1, 2, 3, 4])
+    group.("Island", [1, 2, 5])
+    cabinets = group.("Cabinets", [5, 6])
+    desired = %{power: :on, brightness: 35}
+
+    diff =
+      for light <- lights,
+          into: %{},
+          do: {{:light, light.id}, DesiredState.put(:light, light.id, desired)}
+
+    actions = Planner.plan_area(area.id, diff)
+    assert Enum.map(actions, &{&1.type, &1.id}) == [{:group, ceiling}, {:group, cabinets}]
+  end
+
+  test "a last single bulb does not restart the fade of an already covered group member" do
+    area = Repo.insert!(%Area{name: "Bedroom"})
+    bridge = insert_bridge!(%{name: "Hue", type: :hue, host: "hue.invalid", credentials: %{}})
+    [a, b, c] = lights = for name <- ~w(A B C), do: insert_light(area, bridge, name)
+
+    for {name, pair} <- [{"Left", [a, b]}, {"Right", [b, c]}] do
+      group = insert_group(area, bridge, name)
+      for member <- pair, do: insert_group_light(group, member)
+    end
+
+    diff =
+      for light <- lights,
+          into: %{},
+          do:
+            {{:light, light.id},
+             DesiredState.put(:light, light.id, %{power: :on, brightness: 40})}
+
+    assert [%{type: :group}, %{type: :light}] = actions = Planner.plan_area(area.id, diff)
+
+    assert Enum.sort(Enum.flat_map(actions, & &1.light_ids)) ==
+             Enum.sort(Enum.map(lights, & &1.id))
   end
 
   test "strict candidate scope keeps a targeted operation from selecting unrelated group members" do
@@ -888,78 +927,42 @@ defmodule Hueworks.Control.PlannerTest do
              MapSet.new([temp_group.id, dim_group.id])
   end
 
-  test "plan_area clamps and partitions using full main-floor export topology" do
-    {area, _bridge, lights_by_source, groups_by_source} = insert_main_floor_fixture()
-
-    desired = %{power: :on, brightness: 55, kelvin: 2000}
-
-    for {_source_id, light} <- lights_by_source do
-      DesiredState.put(:light, light.id, desired)
-    end
+  test "clamped Main Floor uses four groups and one bulb, without double-driving any member" do
+    {area, lights, bridge_groups} = insert_main_floor_fixture()
+    desired = %{power: :on, brightness: 77, kelvin: 2000}
 
     diff =
-      Enum.into(lights_by_source, %{}, fn {_source_id, light} ->
-        {{:light, light.id}, desired}
-      end)
+      for {_, light} <- lights, into: %{} do
+        {{:light, light.id}, DesiredState.put(:light, light.id, desired)}
+      end
 
     actions = Planner.plan_area(area.id, diff)
+    assert Enum.frequencies_by(actions, & &1.type) == %{group: 4, light: 1}
+    assert [%{id: last}] = Enum.filter(actions, &(&1.type == :light))
+    assert last == lights["light.hue_color_lamp_1_8"].id
 
-    assert length(actions) < map_size(lights_by_source)
-    assert Enum.any?(actions, &(&1.type == :group))
+    # Expand the actual bridge groups, not just the planner's idea of their members.
+    actual =
+      Enum.flat_map(actions, fn
+        %{type: :light, id: id, desired: target} ->
+          [{id, target}]
 
-    assert Enum.any?(actions, fn action ->
-             Map.get(action.desired, :kelvin) == 2202
-           end)
-
-    assert Enum.any?(actions, fn action ->
-             Map.get(action.desired, :kelvin) == 2000
-           end)
-
-    group_lights =
-      groups_by_source
-      |> Enum.map(fn {_source_id, group} -> {group.id, load_group_light_ids(group.id)} end)
-      |> Map.new()
-
-    expected_kelvin_by_light =
-      Map.new(lights_by_source, fn {_source_id, light} ->
-        clamped =
-          min(max(2000, light.reported_min_kelvin || 2000), light.reported_max_kelvin || 6535)
-
-        {light.id, clamped}
+        %{type: :group, id: id, desired: target} ->
+          for source_id <- Map.fetch!(bridge_groups, id)["members"] do
+            {Map.fetch!(lights, source_id).id, target}
+          end
       end)
 
-    actual_kelvin_by_light =
-      Enum.reduce(actions, %{}, fn action, acc ->
-        kelvin = action.desired[:kelvin]
+    expected =
+      for {_, light} <- lights do
+        {light.id, %{desired | kelvin: max(desired.kelvin, light.reported_min_kelvin)}}
+      end
 
-        cond do
-          is_nil(kelvin) ->
-            acc
-
-          action.type == :light ->
-            Map.update(acc, action.id, MapSet.new([kelvin]), &MapSet.put(&1, kelvin))
-
-          action.type == :group ->
-            member_ids = Map.get(group_lights, action.id, MapSet.new())
-
-            Enum.reduce(member_ids, acc, fn light_id, inner ->
-              Map.update(inner, light_id, MapSet.new([kelvin]), &MapSet.put(&1, kelvin))
-            end)
-
-          true ->
-            acc
-        end
-      end)
-
-    Enum.each(expected_kelvin_by_light, fn {light_id, expected_kelvin} ->
-      values = Map.get(actual_kelvin_by_light, light_id, MapSet.new())
-      assert values != MapSet.new()
-      assert values == MapSet.new([expected_kelvin])
-    end)
+    assert Enum.sort(actual) == Enum.sort(expected)
   end
 
-  test "plan_area uses one group for uniform manual scene but five groups for clamped circadian scene on same main-floor lights" do
-    {area, _bridge, lights_by_source, groups_by_source} = insert_main_floor_fixture()
+  test "a uniform target on the same Main Floor topology uses a single group" do
+    {area, lights_by_source, bridge_groups} = insert_main_floor_fixture()
 
     uniform_desired = %{power: :on, brightness: 100, kelvin: 3501}
 
@@ -982,48 +985,7 @@ defmodule Hueworks.Control.PlannerTest do
              }
            ] = uniform_actions
 
-    assert groups_by_source["light.main_floor"].id == main_floor_group_id
-
-    clamped_desired = %{power: :on, brightness: 77, kelvin: 2000}
-
-    for {_source_id, light} <- lights_by_source do
-      DesiredState.put(:light, light.id, clamped_desired)
-    end
-
-    clamped_diff =
-      Enum.into(lights_by_source, %{}, fn {_source_id, light} ->
-        {{:light, light.id}, clamped_desired}
-      end)
-
-    clamped_actions = Planner.plan_area(area.id, clamped_diff)
-
-    assert length(clamped_actions) == 5
-    assert Enum.all?(clamped_actions, &(&1.type == :group))
-
-    action_source_ids =
-      clamped_actions
-      |> Enum.map(fn action ->
-        Enum.find_value(groups_by_source, fn {source_id, group} ->
-          if group.id == action.id, do: source_id
-        end)
-      end)
-      |> MapSet.new()
-
-    assert action_source_ids ==
-             MapSet.new([
-               "light.main_floor_ceiling",
-               "light.living_area",
-               "light.kitchen_ceiling",
-               "light.ians_office",
-               "light.kitchen_hanging"
-             ])
-
-    kelvins =
-      clamped_actions
-      |> Enum.map(fn action -> action.desired[:kelvin] end)
-      |> Enum.sort()
-
-    assert kelvins == [2000, 2000, 2000, 2000, 2202]
+    assert bridge_groups[main_floor_group_id]["source_id"] == "light.main_floor"
   end
 
   test "plan_area skips actions when effective desired already matches physical state" do
@@ -1048,16 +1010,8 @@ defmodule Hueworks.Control.PlannerTest do
     DesiredState.put(:light, light_a.id, desired)
     DesiredState.put(:light, light_b.id, desired)
 
-    if :ets.whereis(:hueworks_control_state) != :undefined do
-      :ets.insert(
-        :hueworks_control_state,
-        {{:light, light_a.id}, %{power: :on, brightness: 65, kelvin: 2200}}
-      )
-
-      :ets.insert(
-        :hueworks_control_state,
-        {{:light, light_b.id}, %{power: :on, brightness: 65, kelvin: 2200}}
-      )
+    for light <- [light_a, light_b] do
+      State.put(:light, light.id, %{desired | kelvin: 2200})
     end
 
     diff = %{
@@ -1103,16 +1057,6 @@ defmodule Hueworks.Control.PlannerTest do
     Repo.insert!(%GroupLight{group_id: group.id, light_id: light.id})
   end
 
-  defp load_group_light_ids(group_id) do
-    Repo.all(
-      from(gl in GroupLight,
-        where: gl.group_id == ^group_id,
-        select: gl.light_id
-      )
-    )
-    |> MapSet.new()
-  end
-
   defp load_main_floor_fixture do
     "test/fixtures/planner/main_floor_export.json"
     |> File.read!()
@@ -1132,14 +1076,13 @@ defmodule Hueworks.Control.PlannerTest do
         credentials: %{}
       })
 
-    light_ranges = ranges_for_main_floor_lights(fixture)
-
     lights_by_source =
-      fixture["lights"]
-      |> Enum.reduce(%{}, fn light_data, acc ->
-        source_id = light_data["source_id"]
-        {min_kelvin, max_kelvin} = Map.get(light_ranges, source_id, {2000, 6535})
-        name = light_data["name"] || source_id
+      Map.new(fixture["lights"], fn data ->
+        source_id = data["source_id"]
+        name = data["name"] || source_id
+
+        {min_kelvin, max_kelvin} =
+          if String.contains?(source_id, "filament_bulb"), do: {2202, 4504}, else: {2000, 6535}
 
         light =
           Repo.insert!(%Light{
@@ -1154,14 +1097,17 @@ defmodule Hueworks.Control.PlannerTest do
             reported_max_kelvin: max_kelvin
           })
 
-        Map.put(acc, source_id, light)
+        {source_id, light}
       end)
 
-    groups_by_source =
-      fixture["groups"]
-      |> Enum.reduce(%{}, fn group_data, acc ->
-        source_id = group_data["source_id"]
-        name = group_data["name"] || source_id
+    # The export includes groups outside this Area. Never turn a partial
+    # overlap into a smaller group the bridge cannot actually command.
+    bridge_groups =
+      for %{"source_id" => source_id, "members" => members} = data <- fixture["groups"],
+          members != [],
+          Enum.all?(members, &Map.has_key?(lights_by_source, &1)),
+          into: %{} do
+        name = data["name"] || source_id
 
         group =
           Repo.insert!(%Group{
@@ -1170,42 +1116,14 @@ defmodule Hueworks.Control.PlannerTest do
             source: :ha,
             source_id: source_id,
             bridge_id: bridge.id,
-            area_id: area.id
+            area_id: area.id,
+            metadata: %{"members" => members}
           })
 
-        Enum.each(group_data["members"] || [], fn light_source_id ->
-          case Map.get(lights_by_source, light_source_id) do
-            nil -> :ok
-            light -> insert_group_light(group, light)
-          end
-        end)
+        Enum.each(members, &insert_group_light(group, Map.fetch!(lights_by_source, &1)))
+        {group.id, data}
+      end
 
-        Map.put(acc, source_id, group)
-      end)
-
-    {area, bridge, lights_by_source, groups_by_source}
-  end
-
-  defp ranges_for_main_floor_lights(fixture) do
-    light_ids =
-      fixture["lights"]
-      |> Enum.map(& &1["source_id"])
-      |> Enum.filter(&is_binary/1)
-
-    filament_ids =
-      light_ids
-      |> Enum.filter(&String.contains?(&1, "filament_bulb"))
-      |> MapSet.new()
-
-    Enum.reduce(light_ids, %{}, fn light_id, acc ->
-      range =
-        if MapSet.member?(filament_ids, light_id) do
-          {2202, 4504}
-        else
-          {2000, 6535}
-        end
-
-      Map.put(acc, light_id, range)
-    end)
+    {area, lights_by_source, bridge_groups}
   end
 end

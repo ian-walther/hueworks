@@ -12,11 +12,9 @@ defmodule HueworksWeb.ControlLiveTest do
   alias Hueworks.Scenes
 
   setup do
-    original_modules = Application.get_env(:hueworks, :control_state_bootstrap_modules)
     original_runtime_io = Application.get_env(:hueworks, :runtime_io_disabled)
 
     on_exit(fn ->
-      restore_app_env(:hueworks, :control_state_bootstrap_modules, original_modules)
       restore_app_env(:hueworks, :runtime_io_disabled, original_runtime_io)
     end)
 
@@ -394,11 +392,16 @@ defmodule HueworksWeb.ControlLiveTest do
   end
 
   test "control page reload only rereads the current snapshot", %{conn: conn} do
-    Application.put_env(
-      :hueworks,
-      :control_state_bootstrap_modules,
-      [{__MODULE__.RefreshBootstrapStub, self()}]
-    )
+    insert_bridge!(%{
+      type: :hue,
+      name: "Hue",
+      host: "hue.invalid",
+      credentials: %{"api_key" => "test"},
+      import_complete: true
+    })
+
+    owner = self()
+    start_observer!(fn _ -> send(owner, {:control_reload_bootstrapped, self()}) end)
 
     {:ok, view, _html} = live(conn, "/control")
 
@@ -486,13 +489,6 @@ defmodule HueworksWeb.ControlLiveTest do
       light_state = :sys.get_state(view.pid).socket.assigns.light_state
 
       assert light_state[context.held_lamp.id][:power] == :off
-    end
-  end
-
-  defmodule RefreshBootstrapStub do
-    def run(sink) do
-      send(sink, {:control_reload_bootstrapped, self()})
-      :ok
     end
   end
 end

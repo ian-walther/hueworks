@@ -16,6 +16,7 @@ defmodule HueworksWeb.HouseholdControlBugHuntTest do
         type: :hue,
         name: "Hub",
         host: "hue.invalid",
+        import_complete: true,
         credentials: %{"api_key" => "test"}
       })
 
@@ -115,29 +116,14 @@ defmodule HueworksWeb.HouseholdControlBugHuntTest do
   test "HH-WEB-1: Lights Reload reads the snapshot without waiting on bridge discovery", %{
     conn: conn
   } do
-    Hueworks.DataCase.await_bootstrap()
-    previous = Application.get_env(:hueworks, :control_state_bootstrap_modules)
-
-    Application.put_env(:hueworks, :control_state_bootstrap_modules, [
-      {__MODULE__.BridgeProbe, self()}
-    ])
-
-    on_exit(fn -> restore_app_env(:hueworks, :control_state_bootstrap_modules, previous) end)
+    owner = self()
+    start_observer!(fn _ -> send(owner, :unexpected_bridge_fetch) end)
 
     for page <- ["/control", "/lights"] do
       {:ok, view, _} = live(conn, page)
       html = view |> element("button[phx-click=refresh]", "Reload") |> render_click()
       assert html =~ "Reloaded"
-      Hueworks.DataCase.await_bootstrap()
-      refute_received :unexpected_bridge_fetch
-    end
-  end
-
-  defmodule BridgeProbe do
-    def run(pid) do
-      send(pid, :unexpected_bridge_fetch)
-
-      :ok
+      refute_receive :unexpected_bridge_fetch, 50
     end
   end
 

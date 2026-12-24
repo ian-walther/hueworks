@@ -4,12 +4,8 @@ defmodule Hueworks.Control.State do
   """
 
   use GenServer
-  require Logger
-
-  alias Hueworks.Control.Bootstrap.HomeAssistant
-  alias Hueworks.Control.Bootstrap.Hue
-  alias Hueworks.Control.Bootstrap.Z2M
   alias Hueworks.Control.GroupState
+  alias Hueworks.Control.ImportRefresh
   alias Hueworks.Control.LightStateSemantics
   alias Phoenix.PubSub
 
@@ -40,13 +36,10 @@ defmodule Hueworks.Control.State do
     :ets.new(@table, [:named_table, :public, read_concurrency: true, write_concurrency: true])
     :ets.new(@observed_at_table, [:named_table, :public, read_concurrency: true])
 
-    state = %{bootstrap_ref: nil, bootstrap_pid: nil}
-
-    if Hueworks.RuntimeIO.disabled?() do
-      {:ok, state}
-    else
-      {:ok, state, {:continue, :bootstrap}}
-    end
+    # Cold start is covered by the coordinator's own recovery. If only
+    # this store restarted, all four streams need fresh observations.
+    ImportRefresh.observe_all(:restart)
+    {:ok, nil}
   end
 
   @spec get(entity_type(), entity_id()) :: state_map() | nil
@@ -99,23 +92,7 @@ defmodule Hueworks.Control.State do
   end
 
   @spec refresh() :: :ok
-  def refresh do
-    GenServer.cast(__MODULE__, :refresh)
-  end
-
-  @impl true
-  def handle_continue(:bootstrap, state) do
-    {:noreply, start_bootstrap(state)}
-  end
-
-  @impl true
-  def handle_cast(:refresh, state) do
-    if Hueworks.RuntimeIO.disabled?() do
-      {:noreply, state}
-    else
-      {:noreply, start_bootstrap(state)}
-    end
-  end
+  def refresh, do: ImportRefresh.observe_all(:manual)
 
   @impl true
   def handle_call({:put_if_unobserved_since, type, id, attrs, version}, _from, state) do
@@ -131,18 +108,16 @@ defmodule Hueworks.Control.State do
 
   def handle_call({:project_group, id, members, complete?, opts}, _from, state) do
     version = Keyword.get(opts, :report_version, :any)
-    current = get(:group, id) || %{}
+    accept? = version == :any or version == report_version(:group, id)
 
-    report =
-      if version == :any or version == report_version(:group, id) do
-        Keyword.get(opts, :report, %{})
-      else
-        %{}
+    if accept? or Keyword.get(opts, :members_changed, false) do
+      report = if accept?, do: Keyword.get(opts, :report, %{}), else: %{}
+      current = get(:group, id) || %{}
+
+      case GroupState.project(current, members, complete?) do
+        nil when report == %{} -> :ok
+        projected -> store_group(id, projected || current, report)
       end
-
-    case GroupState.project(current, members, complete?) do
-      nil when report == %{} -> :ok
-      projected -> store_group(id, projected || current, report)
     end
 
     {:reply, :ok, state}
@@ -153,62 +128,6 @@ defmodule Hueworks.Control.State do
 
     updated = merge_and_store(key, attrs)
     {:reply, updated, state}
-  end
-
-  @impl true
-  def handle_info({:DOWN, ref, :process, _pid, reason}, %{bootstrap_ref: ref} = state) do
-    if reason != :normal, do: Logger.warning("Control state bootstrap exited: #{inspect(reason)}")
-    {:noreply, %{state | bootstrap_ref: nil, bootstrap_pid: nil}}
-  end
-
-  def handle_info({:DOWN, _ref, :process, _pid, _reason}, state), do: {:noreply, state}
-
-  @impl true
-  def terminate(_reason, state) do
-    if is_pid(state.bootstrap_pid) and Process.alive?(state.bootstrap_pid) do
-      Process.exit(state.bootstrap_pid, :shutdown)
-    end
-
-    :ok
-  end
-
-  defp do_bootstrap do
-    bootstrap_modules()
-    |> Enum.each(&run_bootstrap_module/1)
-
-    :ok
-  end
-
-  defp start_bootstrap(%{bootstrap_ref: ref} = state) when not is_nil(ref), do: state
-
-  defp start_bootstrap(state) do
-    {pid, ref} =
-      spawn_monitor(fn ->
-        _ = do_bootstrap()
-      end)
-
-    %{state | bootstrap_pid: pid, bootstrap_ref: ref}
-  end
-
-  defp bootstrap_modules do
-    Application.get_env(
-      :hueworks,
-      :control_state_bootstrap_modules,
-      [Hue, HomeAssistant, Z2M]
-    )
-  end
-
-  defp run_bootstrap_module(spec) do
-    case spec do
-      module when is_atom(module) -> module.run()
-      {module, arg} when is_atom(module) -> module.run(arg)
-    end
-  rescue
-    error ->
-      Logger.error("""
-      Control state bootstrap failed in #{inspect(spec)}: #{Exception.message(error)}
-      #{Exception.format_stacktrace(__STACKTRACE__)}
-      """)
   end
 
   defp merge_and_store({:group, id}, report) do

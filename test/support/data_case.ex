@@ -1,4 +1,5 @@
 defmodule Hueworks.DataCase do
+  @moduledoc "Shares a SQLite sandbox with supervised test processes and resets runtime caches."
   use ExUnit.CaseTemplate
 
   alias Hueworks.Repo
@@ -37,19 +38,16 @@ defmodule Hueworks.DataCase do
     on_exit(fn -> Ecto.Adapters.SQL.Sandbox.stop_owner(pid) end)
   end
 
-  # Wait for the supervisor's initial refresh before installing a test transport.
-  def await_bootstrap(attempts \\ 200)
-  def await_bootstrap(0), do: raise("control bootstrap did not finish")
+  def start_observer!(observe) do
+    tasks = ExUnit.Callbacks.start_supervised!({Task.Supervisor, []})
 
-  def await_bootstrap(attempts) do
-    case :sys.get_state(Hueworks.Control.State).bootstrap_pid do
-      nil ->
-        :ok
-
-      _ ->
-        Process.sleep(5)
-        await_bootstrap(attempts - 1)
-    end
+    ExUnit.Callbacks.start_supervised!(
+      {Hueworks.Control.ImportRefresh,
+       task_supervisor: tasks,
+       recover_on_start: false,
+       observe_fun: observe,
+       refresh_fun: fn _ -> raise "unexpected import refresh" end}
+    )
   end
 
   def insert_bridge!(attrs) when is_map(attrs) do

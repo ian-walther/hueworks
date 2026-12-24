@@ -1,20 +1,10 @@
 defmodule Hueworks.Control.Bootstrap.Hue do
   @moduledoc false
 
-  import Ecto.Query, only: [from: 2]
-
   alias Hueworks.Control.Bootstrap.Observations
   alias Hueworks.Control.Indexes
   alias Hueworks.Control.StateParser
-  alias Hueworks.Repo
   alias Hueworks.Schemas.Bridge
-
-  def run do
-    bridges = Repo.all(from(b in Bridge, where: b.type == :hue and b.enabled == true))
-
-    Enum.each(bridges, &run/1)
-    :ok
-  end
 
   def run(%Bridge{} = bridge, opts \\ []) do
     with :ok <- Hueworks.RuntimeIO.ensure_enabled(),

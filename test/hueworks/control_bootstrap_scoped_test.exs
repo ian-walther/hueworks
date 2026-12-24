@@ -2,8 +2,119 @@ defmodule Hueworks.Control.Bootstrap.ScopedTest do
   use Hueworks.DataCase, async: false
 
   alias __MODULE__.SSL
-  alias Hueworks.Control.{Bootstrap, DesiredState, State}
+  alias Hueworks.Control.{Bootstrap, DesiredState, ImportRefresh, State}
   alias Hueworks.Schemas.{Group, GroupLight, Light}
+  alias Hueworks.Subscription.HomeAssistantEventStream.Connection, as: HAStream
+  alias Hueworks.Subscription.HueEventStream.Connection, as: HueStream
+
+  describe "catching up after a stream interruption" do
+    setup do
+      Phoenix.PubSub.subscribe(Hueworks.PubSub, "control_state")
+      Phoenix.PubSub.subscribe(Hueworks.PubSub, Hueworks.DomainEvents.topic())
+      :ok
+    end
+
+    test "a resumed Hue SSE stream reads changes missed while disconnected" do
+      bridge = bridge(:hue)
+      lamp = light(bridge, "1")
+      id = lamp.id
+      State.put(:light, id, %{power: :off})
+      desired = DesiredState.snapshot([{:light, id}])
+
+      start_observer!(fn bridge_id ->
+        assert bridge_id == bridge.id
+
+        Bootstrap.Hue.run(bridge,
+          http_get: fn url, _, _ ->
+            if String.ends_with?(url, "/lights"),
+              do: response(%{"1" => %{"state" => %{"on" => true}}}),
+              else: response(%{})
+          end
+        )
+      end)
+
+      ref = make_ref()
+      stream = %{bridge: bridge, ref: ref, async_response: %HTTPoison.AsyncResponse{id: ref}}
+
+      assert {:noreply, _} =
+               HueStream.handle_info(%HTTPoison.AsyncStatus{id: ref, code: 200}, stream)
+
+      assert_receive {:control_state, :light, ^id, %{power: :on}}, 1_000
+      assert DesiredState.snapshot([{:light, id}]) == desired
+      refute_received {:bridge_import_applied, _}
+    end
+
+    test "HA catches up only after the state subscription is acknowledged" do
+      bridge = bridge(:ha)
+      lamp = light(bridge, "light.desk")
+      id = lamp.id
+      State.put(:light, id, %{power: :off})
+      owner = self()
+
+      start_observer!(fn bridge_id ->
+        send(owner, {:reading, bridge_id})
+
+        Bootstrap.HomeAssistant.run(bridge,
+          http_get: fn _, _, _ ->
+            response([%{"entity_id" => lamp.source_id, "state" => "on", "attributes" => %{}}])
+          end
+        )
+      end)
+
+      stream = %{
+        bridge: bridge,
+        next_id: 1,
+        pending_subscriptions: ["state_changed", "call_service"]
+      }
+
+      {:reply, _, state} = HAStream.handle_frame({:text, ~s({"type":"auth_ok"})}, stream)
+      assert ImportRefresh.status(bridge.id) == nil
+
+      {:reply, _, state} =
+        HAStream.handle_frame({:text, ~s({"type":"result","id":1,"success":true})}, state)
+
+      assert_receive {:reading, _}
+      assert_receive {:control_state, :light, ^id, %{power: :on}}, 1_000
+
+      {:ok, _} =
+        HAStream.handle_frame({:text, ~s({"type":"result","id":2,"success":true})}, state)
+
+      refute_receive {:reading, _}
+      refute_received {:bridge_import_applied, _}
+    end
+
+    test "a rejected HA state subscription cannot leave a live but blind connection" do
+      stream = %{
+        bridge: bridge(:ha),
+        next_id: 1,
+        pending_subscriptions: ["state_changed", "call_service"]
+      }
+
+      {:reply, _, state} = HAStream.handle_frame({:text, ~s({"type":"auth_ok"})}, stream)
+
+      assert {:close, _} =
+               HAStream.handle_frame({:text, ~s({"type":"result","id":1,"success":false})}, state)
+    end
+
+    test "HA refusing scene events does not disconnect a working state stream" do
+      stream = %{
+        bridge: bridge(:ha),
+        next_id: 1,
+        pending_subscriptions: ["state_changed", "call_service"]
+      }
+
+      {:reply, _, state} = HAStream.handle_frame({:text, ~s({"type":"auth_ok"})}, stream)
+
+      assert {:ok, ^state} =
+               HAStream.handle_frame({:text, ~s({"type":"result","id":99,"success":true})}, state)
+
+      {:reply, _, state} =
+        HAStream.handle_frame({:text, ~s({"type":"result","id":1,"success":true})}, state)
+
+      assert {:ok, _} =
+               HAStream.handle_frame({:text, ~s({"type":"result","id":2,"success":false})}, state)
+    end
+  end
 
   test "Hue snapshots are bridge-scoped, publish observations, and preserve desired state" do
     bridge = bridge(:hue)

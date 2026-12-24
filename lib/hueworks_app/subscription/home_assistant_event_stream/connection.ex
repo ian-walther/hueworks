@@ -8,8 +8,7 @@ defmodule Hueworks.Subscription.HomeAssistantEventStream.Connection do
   alias Hueworks.ExternalScenes
   alias Hueworks.HomeAssistant.Host
   alias Hueworks.HomeAssistant.TokenProvider
-  alias Hueworks.Control.{GroupState, Indexes}
-  alias Hueworks.Control.StateParser
+  alias Hueworks.Control.{GroupState, ImportRefresh, Indexes, StateParser}
 
   @refresh_interval_ms 2_000
   @default_keepalive_ms 30_000
@@ -40,26 +39,27 @@ defmodule Hueworks.Subscription.HomeAssistantEventStream.Connection do
   end
 
   def start_link(bridge, websockex \\ WebSockex) do
-    with {:ok, token} <- TokenProvider.token_for(bridge.id) do
-      state = %{
-        bridge: bridge,
-        token: token,
-        next_id: 1,
-        pending_subscriptions: ["state_changed", "call_service"],
-        lights: %{},
-        groups: %{},
-        group_members: %{},
-        groups_by_light: %{},
-        last_refresh_at: 0
-      }
+    case TokenProvider.token_for(bridge.id) do
+      {:ok, token} ->
+        state = %{
+          bridge: bridge,
+          token: token,
+          next_id: 1,
+          pending_subscriptions: ["state_changed", "call_service"],
+          lights: %{},
+          groups: %{},
+          group_members: %{},
+          groups_by_light: %{},
+          last_refresh_at: 0
+        }
 
-      websockex.start_link(Host.websocket_url(bridge.host, "/api/websocket"), __MODULE__, state,
-        async: true
-      )
-    else
-      {:error, reason} ->
+        websockex.start_link(Host.websocket_url(bridge.host, "/api/websocket"), __MODULE__, state,
+          async: true
+        )
+
+      {:error, reason} = error ->
         Logger.warning("HA events unavailable for #{bridge.name} (#{bridge.host}): #{reason}")
-        {:error, reason}
+        error
     end
   end
 
@@ -122,11 +122,8 @@ defmodule Hueworks.Subscription.HomeAssistantEventStream.Connection do
         _ = TokenProvider.refresh(state.bridge.id)
         {:close, state}
 
-      {:ok, %{"type" => "result", "success" => true}} ->
-        subscribe_next_event_type(state)
-
-      {:ok, %{"type" => "result"}} ->
-        {:ok, state}
+      {:ok, %{"type" => "result", "id" => id, "success" => success}} when is_boolean(success) ->
+        subscription_result(id, success, state)
 
       {:ok, %{"type" => "event", "event" => event}} ->
         {:ok, handle_event(event, state)}
@@ -146,10 +143,30 @@ defmodule Hueworks.Subscription.HomeAssistantEventStream.Connection do
 
   defp subscribe_next_event_type(state), do: {:ok, state}
 
+  defp subscription_result(id, success, %{awaiting: {id, event_type}} = state) do
+    state = Map.delete(state, :awaiting)
+
+    case {success, event_type} do
+      {true, "state_changed"} ->
+        ImportRefresh.stream_ready(state.bridge.id)
+        subscribe_next_event_type(state)
+
+      {true, _} ->
+        subscribe_next_event_type(state)
+
+      {false, _} ->
+        Logger.warning("HA rejected #{event_type} subscription for bridge #{state.bridge.id}")
+        # Scene calls are optional. Don't tear down a working state feed.
+        if event_type == "state_changed", do: {:close, state}, else: {:ok, state}
+    end
+  end
+
+  defp subscription_result(_id, _success, state), do: {:ok, state}
+
   defp subscribe_events(state, event_type) do
     {id, state} = next_id(state)
     payload = %{"id" => id, "type" => "subscribe_events", "event_type" => event_type}
-    {:reply, {:text, Jason.encode!(payload)}, state}
+    {:reply, {:text, Jason.encode!(payload)}, Map.put(state, :awaiting, {id, event_type})}
   end
 
   defp handle_event(

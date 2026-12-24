@@ -2,7 +2,7 @@ defmodule Hueworks.HouseholdObservationBugHuntTest do
   use Hueworks.DataCase, async: false
 
   alias Hueworks.{Api, Color}
-  alias Hueworks.Control.{Bootstrap, GroupState, State}
+  alias Hueworks.Control.{Bootstrap, GroupState, Indexes, State}
   alias Hueworks.HomeAssistant.Export.Messages
   alias Hueworks.HomeKit.ValueStore
   alias Hueworks.Schemas.{Area, Group, GroupLight, Light}
@@ -48,6 +48,23 @@ defmodule Hueworks.HouseholdObservationBugHuntTest do
     assert State.observed_at(:group_report, group.id) == timestamp
     assert State.group_report(group.id) == %{power: :on}
     assert State.get(:group, group.id) == %{power: :on, brightness: 70}
+  end
+
+  test "a superseded group-only snapshot does not republish an old projection" do
+    {bridge, group, [left, _]} = pair(:ha)
+    {:ok, stream} = Connection.handle_connect(nil, %{bridge: bridge})
+    stream = report(stream, left, "on")
+    Phoenix.PubSub.subscribe(Hueworks.PubSub, "control_state")
+
+    get = fn _, _, _ ->
+      report(stream, group, "off")
+      snapshot_response([{group, "on", %{brightness: 153}}])
+    end
+
+    assert :ok = Bootstrap.HomeAssistant.run(bridge, http_get: get)
+    assert_received {:control_state, :group, _, %{power: :off}}
+    refute_received {:control_state, _, _, _}
+    assert State.group_report(group.id) == %{power: :off}
   end
 
   defp snapshot_response(entries) do
@@ -233,6 +250,41 @@ defmodule Hueworks.HouseholdObservationBugHuntTest do
     assert State.get(:group, group.id).brightness == 40
   end
 
+  test "Hue reconnect refreshes power but cannot confirm or replace a prior direct group level" do
+    {bridge, group, lamps} = pair(:hue)
+    stream = Indexes.observation_indexes(bridge.id, :hue)
+    State.put(:group, group.id, %{power: :off, brightness: 40})
+
+    # The level changed while the event stream was disconnected. The v1
+    # action is a command, even when it happens to agree with the bulbs.
+    get = fn url, _, _ ->
+      body =
+        case URI.parse(url).path |> Path.basename() do
+          "lights" -> Map.new(lamps, &{&1.source_id, %{state: %{on: true, bri: 191}}})
+          "groups" -> %{group.source_id => %{state: %{any_on: true}, action: %{bri: 191}}}
+        end
+
+      {:ok, %HTTPoison.Response{status_code: 200, body: Jason.encode!(body)}}
+    end
+
+    assert :ok = Bootstrap.Hue.run(bridge, http_get: get)
+    assert {:ok, view} = Api.group(group.id)
+    assert view.bridge_reported_state == %{"power" => "on", "brightness" => 40}
+    assert view.physical_state == view.bridge_reported_state
+    assert view.member_derived_state == %{"power" => "on", "brightness" => 75}
+
+    Mapper.handle_resource(
+      %{
+        "type" => "grouped_light",
+        "id_v1" => "/groups/#{group.source_id}",
+        "dimming" => %{"brightness" => 75}
+      },
+      stream
+    )
+
+    assert %{power: :on, brightness: 75} = State.get(:group, group.id)
+  end
+
   test "a direct color wins over a different member mode, including after a sparse report" do
     {stream, group, left, right} = hue_pair()
     white(stream, left, 370)
@@ -337,7 +389,7 @@ defmodule Hueworks.HouseholdObservationBugHuntTest do
 
   defp hue_pair do
     {bridge, group, [left, right]} = pair(:hue)
-    stream = Hueworks.Control.Indexes.observation_indexes(bridge.id, :hue)
+    stream = Indexes.observation_indexes(bridge.id, :hue)
 
     {stream, group, left, right}
   end

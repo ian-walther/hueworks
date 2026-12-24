@@ -43,6 +43,7 @@ For example, suppose the bridge offers groups **A+B**, **B+C**, and **A+B+C**. A
 Rules:
 - Keep group-vs-light optimization below the desired-state boundary.
 - Plan across scene components. Two lights with the same effective target may share a command even if they were selected separately. Selecting a group in the editor neither forces that group at dispatch nor restricts the planner to it.
+- Rank compatible groups by how many **remaining** targets they cover, then by least overlap with commands already planned. Prefer a single-light command to repeating a group fade for just one remaining bulb. This is a greedy optimization, not an exhaustive search.
 - Keep bridge partitioning and capability-aware action selection below the desired-state boundary.
 - Do not push Zigbee, Hue, Caseta, Home Assistant, or HomeKit transport quirks into scene or UI code.
 - Favor pure planner inputs where practical: snapshot + desired diff + options -> actions.
@@ -61,6 +62,8 @@ Rules:
 - Commit each desired-state transaction atomically. Planned actions must carry the desired-state revisions of the snapshot that produced them.
 - Never dispatch an action whose covered desired-state revisions are stale. Replan its covered lights from current desired and physical state so group optimization cannot strand an unchanged member or overwrite a newer intent.
 - Track expected bridge settlement only as executor-local, per-light dispatch metadata. It must expire or be superseded, never become persisted desired state or a second target-state model.
+- A matching observation is not proof that a changed target needs no dispatch while an older write is in flight, waiting to retry, or settling. A lost reply does not mean the bridge ignored the write. Supersede it even on a quick return to the previous scene. An unsent command can simply be discarded. Do not force unchanged intent just because a fade is in progress.
+- Do not enqueue a verification retry for a light already covered by a current queued or in-flight action. An acknowledged final retry still owns its fade window, but cannot start another retry.
 - Base convergence eligibility on the effective duration actually encoded by the dispatch boundary, not only the caller's requested transition. Recovery must preserve its original operation policy and avoid groups that include lights owned by newer settlements.
 - Deliver an explicit Off even when the last observation is already off. After dispatch, a reported Off satisfies the target regardless of remembered level or color. Missing or disagreeing feedback still requires verification and bounded recovery.
 
@@ -188,6 +191,7 @@ Rules:
 - Present one group state across the UI, REST, HomeKit and MQTT. For every bridge, the last direct group reading wins for each field it supplies, regardless of whether a member reports before or after it. Use members only to fill gaps. Treat white temperature and XY as alternative representations of one color, not independent fields.
 - Keep the direct report and its timestamp separate from the member calculation for diagnostics. A member update must not refresh that timestamp. A last command (such as Hue v1 `action`) or an optimistic control response is not a reading. Do not infer a shared color when the members disagree.
 - Check snapshot freshness independently for each light and the direct group report. Project from canonical lights even across bridges. A member without a color reading cannot resolve a disagreement between those with readings.
+- Recover missed observations after a live feed resumes. Share the per-bridge refresh worker with imports and manual reads; a reconnect must not replace its own stream, replay an import or send a lighting command.
 - Do not let group records become a second independent light-state model.
 - Do not model trigger-only bridge resources, such as Caseta programmed buttons, as controllable groups. Represent external scene triggers through their integration mapping instead.
 

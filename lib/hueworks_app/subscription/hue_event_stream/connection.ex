@@ -6,7 +6,7 @@ defmodule Hueworks.Subscription.HueEventStream.Connection do
   require Logger
 
   alias Hueworks.Subscription.HueEventStream.{Mapper, Parser}
-  alias Hueworks.Control.Indexes
+  alias Hueworks.Control.{ImportRefresh, Indexes}
 
   @refresh_interval_ms 2_000
   @reconnect_delay_ms 2_000
@@ -110,6 +110,7 @@ defmodule Hueworks.Subscription.HueEventStream.Connection do
   @impl true
   def handle_info(%HTTPoison.AsyncStatus{id: ref, code: 200}, %{ref: ref} = state) do
     HTTPoison.stream_next(state.async_response)
+    ImportRefresh.stream_ready(state.bridge.id)
     {:noreply, state |> Map.put(:refused_delay_ms, @reconnect_delay_ms) |> arm_idle_timer()}
   end
 

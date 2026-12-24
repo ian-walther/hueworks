@@ -29,7 +29,7 @@ Use these rules alongside [the architecture rulebook](../planned_architecture.md
 - `Circadian.build_context` validates all three curves before per-sample evaluation. Discarded bindings do not make that validation dead code.
 - HAP lifecycle calls can exit; network bootstrap/client functions can fail. Their boundary handling must not be removed as generic defensive cleanup.
 - Event-stream wrappers and per-connection index refresh checks may remain parallel because each transport owns different connection state. They do not replace the explicit post-import synchronization described in [the runtime-refresh contract](post-import-runtime-refresh.md).
-- When refreshing Z2M indexes, merge into the live handler state; preserve `client_id`, `subscriptions`, and `subscribed?`. `test/hueworks/subscription_z2m_handler_test.exs` guards this lifecycle requirement.
+- When refreshing Z2M indexes, preserve the live handler's bridge ID, topic levels and connection history. Tortoise owns the configured subscription; do not resubscribe from the handler. Test both fresh and resumed sessions: a resumed session has no SUBACK but still needs a snapshot. The loopback broker tests count SUBSCRIBE and device reads.
 - Preserve the bounded MQTT snapshot collection loop and HA authentication/subscription state machine. Their noise and timeout handling belongs at the transport boundary.
 - Trace stages and their payloads differ. `TraceBuffer` accepts normalized trace maps and raw action-shaped maps, so both `:source` and `:trace_source` have callers.
 

@@ -111,7 +111,9 @@ defmodule Hueworks.Control.ExecutorConvergenceTest do
 
       [entry | _] = Map.values(state.settlements)
 
-      Convergence.handle_verification(entry.dispatch_id, state, fn s, a -> %{s | retries: a} end).retries
+      Convergence.handle_verification(entry.dispatch_id, state, MapSet.new(), fn s, a ->
+        %{s | retries: a}
+      end).retries
     end
   end
 
@@ -472,6 +474,85 @@ defmodule Hueworks.Control.ExecutorConvergenceTest do
 
     assert current_settlement(:executor_superseded_settlement, light.id).dispatch_id ==
              second.dispatch_id
+  end
+
+  test "a final acknowledged retry still has a fade window but never creates another retry" do
+    parent = self()
+    clock = start_supervised!({Agent, fn -> 0 end})
+
+    server =
+      start_supervised!(
+        {Executor,
+         name: nil,
+         max_retries: 1,
+         now_fn: fn :millisecond -> Agent.get(clock, & &1) end,
+         dispatch_fun: fn action ->
+           send(parent, {:attempt, action.attempts})
+           {:ok, DispatchReceipt.new(60_000)}
+         end}
+      )
+
+    {area, _, light} = insert_convergence_light("Last attempt")
+    State.put(:light, light.id, %{power: :off})
+    target = DesiredState.put(:light, light.id, %{power: :on})
+    plan = Planner.plan_area(area.id, %{{:light, light.id} => target})
+    Executor.enqueue(plan, server: server)
+
+    for attempt <- [0, 1] do
+      assert_receive {:attempt, ^attempt}, 1_000
+      assert Executor.stats(server).settlements == 1
+      entry = current_settlement(server, light.id)
+      Agent.update(clock, fn _ -> entry.settle_at end)
+      send(server, {:verify_settlement, entry.dispatch_id})
+    end
+
+    assert Executor.stats(server).settlements == 0
+    assert %{had_work: false} = Executor.tick(server, force: true)
+    refute_received {:attempt, 2}
+  end
+
+  for phase <- [:queued, :in_flight] do
+    test "verification does not add another retry when a matching command is #{phase}" do
+      parent = self()
+      clock = start_supervised!({Agent, fn -> 0 end})
+
+      server =
+        start_supervised!(
+          {Executor,
+           name: nil,
+           now_fn: fn :millisecond -> Agent.get(clock, & &1) end,
+           bridge_rate_fun: fn _ -> 10 end,
+           settlement_floor_ms: 60_000,
+           dispatch_fun: fn _ ->
+             send(parent, {:sending, self()})
+             receive do: (:ack -> :ok)
+           end}
+        )
+
+      {area, bridge, light} = insert_convergence_light("Repeated command")
+      State.put(:light, light.id, %{power: :off})
+      target = DesiredState.put(:light, light.id, %{power: :on})
+      plan = Planner.plan_area(area.id, %{{:light, light.id} => target})
+      Executor.enqueue(plan, server: server)
+      assert_receive {:sending, first}, 1_000
+      send(first, :ack)
+      assert Executor.stats(server).settlements == 1
+      entry = current_settlement(server, light.id)
+      Agent.update(clock, fn _ -> entry.settle_at end)
+
+      if unquote(phase) == :queued do
+        delayed = Enum.map(plan, &Map.put(&1, :not_before, entry.settle_at + 1_000))
+        Executor.enqueue(delayed, server: server)
+      else
+        Executor.enqueue(plan, server: server)
+        assert_receive {:sending, _}, 1_000
+      end
+
+      send(server, {:verify_settlement, entry.dispatch_id})
+      state = :sys.get_state(server)
+      assert state.settlements == %{}
+      assert :queue.len(state.queues[bridge.id]) == if(unquote(phase) == :queued, do: 1, else: 0)
+    end
   end
 
   test "partial supersession of a group settlement only recovers its remaining member" do

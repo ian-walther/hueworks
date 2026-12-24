@@ -173,8 +173,6 @@ defmodule Hueworks.ObservationBugHuntTest do
     light = z2m_light!(bridge, "porch_lamp")
     {:ok, state} = Z2MHandler.init([bridge.id, "/zigbee2mqtt"])
 
-    assert state.subscriptions == [{"/zigbee2mqtt/#", 0}]
-
     {:ok, _state} =
       Z2MHandler.handle_message(
         String.split("/zigbee2mqtt/porch_lamp", "/"),
