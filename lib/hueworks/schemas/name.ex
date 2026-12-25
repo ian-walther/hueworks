@@ -1,17 +1,16 @@
 defmodule Hueworks.Schemas.Name do
   @moduledoc """
-  The rules a saved name of a light state, scene, or Area follows: it is trimmed, it is at
-  most 120 characters, and it is not already used in its scope (light states and Areas
-  across the install, scenes within their Area).
+  Names are trimmed, limited to 120 characters, and unique within their scope:
+  scenes within their Area; light states, meta scenes, and Areas each across the install.
 
   For a schema with a `display_name` (scenes and Areas), the rules apply to the name people
   see: `display_name` when set, else `name` (`Hueworks.Util.display_name/1`). A blank
   `display_name` is stored as nil, and a new or renamed row is compared with the other
-  rows' shown names, not their hidden `name`. Light states have only `name`.
+  rows' shown names, not their hidden `name`. Light states and meta scenes have only `name`.
 
-  Uniqueness is checked only when the shown name (or its scope) changes and has no index
-  behind it, so rows that already share a name keep saving. Comparison is exact after
-  trimming.
+  Shown-name uniqueness is checked only when the shown name (or its scope) changes
+  and has no index behind it, so rows that already share a name keep saving.
+  Comparison is exact after trimming.
   """
 
   import Ecto.Changeset

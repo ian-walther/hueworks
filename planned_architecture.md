@@ -23,6 +23,7 @@ Rules:
 - Do not let UI, Home Assistant, HomeKit, Pico, or scene code dispatch hardware actions directly when an existing desired-state path can represent the intent.
 - Manual-control exceptions should be explicit scene semantics, not hidden alternate state ownership.
 - Order scene activation, clearing, automatic updates and manual overrides per Area. Read the current owner inside that boundary and keep it through intent commit and enqueue, never through bridge I/O. Do not hold two Areas at once.
+- A meta scene is a shortcut, not an owner. For each selected Area, check the current scene inside that same boundary. Skip a match to preserve manual overrides; otherwise use normal scene activation. There is no house-wide active scene or cross-Area transaction.
 
 ### Physical State Is Observation
 

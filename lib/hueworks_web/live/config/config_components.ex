@@ -1,4 +1,6 @@
 defmodule HueworksWeb.ConfigComponents do
+  @moduledoc "Shared page layout, navigation, and overview cards for Config."
+
   use Phoenix.Component
 
   attr(:areas, :list, required: true)
@@ -58,6 +60,7 @@ defmodule HueworksWeb.ConfigComponents do
         {:general, "General", "/config/general"},
         {:bridges, "Bridges", "/config/bridges"},
         {:light_states, "Light States", "/config/light-states"},
+        {:meta_scenes, "Meta Scenes", "/config/meta-scenes"},
         {:warm_profiles, "Warm Profiles", "/config/warm-profiles"},
         {:integrations, "Integrations", "/config/integrations"}
       ])

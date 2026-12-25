@@ -7,6 +7,8 @@ defmodule Hueworks.HomeAssistant.Export.Router.SceneCommands do
   alias Hueworks.Control.TransitionPolicy
   alias Hueworks.HomeAssistant.Export.Entities
   alias Hueworks.HomeAssistant.Export.Messages
+  alias Hueworks.HomeAssistant.Export.Publisher
+  alias Hueworks.MetaScenes
   alias Hueworks.Scenes
   alias Hueworks.Schemas.Scene
 
@@ -34,6 +36,20 @@ defmodule Hueworks.HomeAssistant.Export.Router.SceneCommands do
   end
 
   def activate_scene(_scene_id, _opts), do: :ok
+
+  def handle_meta_scene_command(name, publish_fun) do
+    case MetaScenes.activate(name, trace: %{source: :home_assistant_mqtt_export_select}) do
+      :ok ->
+        Publisher.publish_meta_scene_ready(publish_fun)
+
+      {:error, :not_found} ->
+        :ok
+
+      {:error, {:failed_areas, ids}} ->
+        Logger.warning("HA meta scene activation failed for Areas #{inspect(ids)}")
+        Publisher.publish_meta_scene_ready(publish_fun)
+    end
+  end
 
   def handle_area_select_command(area_id, payload)
       when is_integer(area_id) and is_binary(payload) do

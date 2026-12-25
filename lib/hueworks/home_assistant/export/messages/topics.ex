@@ -9,6 +9,10 @@ defmodule Hueworks.HomeAssistant.Export.Messages.Topics do
 
   def availability_topic, do: "#{@default_topic_prefix}/status"
 
+  def meta_scene_command_topic(prefix \\ @default_topic_prefix), do: "#{prefix}/meta_scene/set"
+  def meta_scene_state_topic, do: "#{@default_topic_prefix}/meta_scene/state"
+  def meta_scene_discovery_topic(prefix), do: "#{prefix}/select/hueworks_meta_scene/config"
+
   def command_topic(scene_id) when is_integer(scene_id),
     do: "#{@default_topic_prefix}/scenes/#{scene_id}/set"
 
@@ -124,22 +128,7 @@ defmodule Hueworks.HomeAssistant.Export.Messages.Topics do
 
   def command_scene_id(topic_levels, topic_prefix)
       when is_list(topic_levels) and is_binary(topic_prefix) do
-    prefix_levels = String.split("#{topic_prefix}/scenes", "/", trim: true)
-
-    if Enum.take(topic_levels, length(prefix_levels)) == prefix_levels do
-      case Enum.drop(topic_levels, length(prefix_levels)) do
-        [scene_id, "set"] ->
-          case Integer.parse(scene_id) do
-            {parsed, ""} -> parsed
-            _ -> nil
-          end
-
-        _ ->
-          nil
-      end
-    else
-      nil
-    end
+    command_id(topic_levels, "#{topic_prefix}/scenes", ["set"])
   end
 
   def command_scene_id(_topic_levels, _topic_prefix), do: nil
@@ -154,25 +143,21 @@ defmodule Hueworks.HomeAssistant.Export.Messages.Topics do
 
   def command_area_id(topic_levels, topic_prefix)
       when is_list(topic_levels) and is_binary(topic_prefix) do
-    prefix_levels = String.split("#{topic_prefix}/areas", "/", trim: true)
-
-    if Enum.take(topic_levels, length(prefix_levels)) == prefix_levels do
-      case Enum.drop(topic_levels, length(prefix_levels)) do
-        [area_id, "scene", "set"] ->
-          case Integer.parse(area_id) do
-            {parsed, ""} -> parsed
-            _ -> nil
-          end
-
-        _ ->
-          nil
-      end
-    else
-      nil
-    end
+    command_id(topic_levels, "#{topic_prefix}/areas", ["scene", "set"])
   end
 
   def command_area_id(_topic_levels, _topic_prefix), do: nil
+
+  defp command_id(levels, prefix, suffix) do
+    prefix_levels = String.split(prefix, "/", trim: true)
+
+    with {^prefix_levels, [id | ^suffix]} <- Enum.split(levels, length(prefix_levels)),
+         {parsed, ""} <- Integer.parse(id) do
+      parsed
+    else
+      _ -> nil
+    end
+  end
 
   def command_export_target(topic, topic_prefix \\ @default_topic_prefix)
 

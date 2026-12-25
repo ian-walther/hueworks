@@ -26,7 +26,7 @@
       </div>
 
       <p class="hw-muted">
-        Publish HueWorks scenes, area scene selectors, and opt-in lights/groups into Home Assistant.
+        Publish HueWorks scenes, scene selectors, and opt-in lights/groups into Home Assistant.
       </p>
 
       <form class="hw-form" phx-change="update_ha_export" phx-submit="save_ha_export">
@@ -44,7 +44,7 @@
         </label>
 
         <label class="hw-field-label" for="ha_export_area_selects_enabled">
-          Export Area Scene Selectors
+          Export Scene Selectors
         </label>
         <input type="hidden" name="ha_export_area_selects_enabled" value="false" />
         <label class="hw-toggle">
@@ -55,7 +55,7 @@
             value="true"
             checked={@ha_export_area_selects_enabled}
           />
-          <span>Publish area-level scene dropdown selectors into Home Assistant.</span>
+          <span>Publish a selector for each Area with scenes and one for all configured Meta Scenes.</span>
         </label>
 
         <label class="hw-field-label" for="ha_export_lights_enabled">Export Lights and Groups</label>

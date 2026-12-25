@@ -20,6 +20,9 @@ defmodule Hueworks.HomeAssistant.Export.Messages do
   end
 
   defdelegate availability_topic(), to: Topics
+  defdelegate meta_scene_command_topic(), to: Topics
+  defdelegate meta_scene_state_topic(), to: Topics
+  defdelegate meta_scene_discovery_topic(prefix), to: Topics
   defdelegate command_topic(scene_id), to: Topics
   defdelegate attributes_topic(scene_id), to: Topics
   defdelegate area_select_command_topic(area_id), to: Topics
@@ -49,6 +52,7 @@ defmodule Hueworks.HomeAssistant.Export.Messages do
   defdelegate discovery_payload(scene, config), to: Discovery
   defdelegate scene_attributes_payload(scene), to: Discovery
   defdelegate area_select_discovery_payload(area, scenes, config), to: Discovery
+  defdelegate meta_scene_discovery_payload(names, config), to: Discovery
   defdelegate area_select_attributes_payload(area, scenes), to: Discovery
   defdelegate switch_discovery_payload(kind, entity, config), to: Discovery
   defdelegate presence_input_discovery_payload(input, config), to: Discovery

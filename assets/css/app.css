@@ -1781,6 +1781,23 @@ body {
   width: min(38rem, 100%);
 }
 
+/* Let long forms scroll between the dialog title and the save actions. */
+.hw-modal-scrollable,
+.hw-modal-scrollable > form {
+  display: flex;
+  min-height: 0;
+  flex-direction: column;
+}
+
+.hw-modal-body {
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  overflow-wrap: anywhere;
+  /* Leave room for focus rings at the scroll boundary. */
+  margin: calc(-1 * var(--hw-space-2));
+  padding: var(--hw-space-2);
+}
+
 .hw-modal-header {
   display: flex;
   align-items: center;

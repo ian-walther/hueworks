@@ -65,7 +65,7 @@ defmodule Hueworks.HomeAssistant.Export.Lifecycle.ConfigTransition do
   defp unpublish_removed_entities(previous, config, moved?, publish_fun) do
     [
       {&Config.scenes_enabled?/1, &Sync.unpublish_all_scenes/2},
-      {&Config.area_selects_enabled?/1, &Sync.unpublish_all_area_selects/2},
+      {&Config.area_selects_enabled?/1, &Sync.unpublish_all_selects/2},
       {&Config.lights_enabled?/1, &Sync.unpublish_all_light_entities/2},
       {&Config.export_enabled?/1, &Sync.unpublish_all_presence_inputs/2},
       {&Config.export_enabled?/1, &Sync.unpublish_settings/2}

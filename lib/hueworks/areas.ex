@@ -15,6 +15,10 @@ defmodule Hueworks.Areas do
     Repo.all(from(r in Area, order_by: [asc: r.name]))
   end
 
+  def list_areas_with_scenes do
+    list_areas() |> Repo.preload(:scenes)
+  end
+
   def list_areas_with_children do
     Repo.all(from(r in Area, order_by: [asc: r.name]))
     |> Repo.preload([:groups, :lights, :scenes, :presence_inputs])

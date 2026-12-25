@@ -5,7 +5,7 @@ defmodule Hueworks.HomeAssistant.Export.Publisher do
   alias Hueworks.HomeAssistant.Export.Messages
   alias Hueworks.PublishedIdentity
   alias Hueworks.Repo
-  alias Hueworks.Schemas.{PresenceInput, Area, Scene}
+  alias Hueworks.Schemas.{Area, MetaScene, PresenceInput, Scene}
 
   def publish_scene_payloads(publish_fun, %Scene{} = scene, config)
       when is_function(publish_fun, 3) do
@@ -48,6 +48,24 @@ defmodule Hueworks.HomeAssistant.Export.Publisher do
       _ ->
         :ok = unpublish_entity_payloads(publish_fun, kind, entity.id, config)
     end
+  end
+
+  def publish_meta_scene_select(publish_fun, [], config) do
+    :ok =
+      publish_fun.(Messages.meta_scene_discovery_topic(config.discovery_prefix), "", retain: true)
+
+    publish_fun.(Messages.meta_scene_state_topic(), "", retain: true)
+  end
+
+  def publish_meta_scene_select(publish_fun, names, config) do
+    discovery = Messages.meta_scene_discovery_topic(config.discovery_prefix)
+    payload = Messages.meta_scene_discovery_payload(names, config)
+    :ok = publish_fun.(discovery, Jason.encode!(payload), retain: true)
+    publish_meta_scene_ready(publish_fun)
+  end
+
+  def publish_meta_scene_ready(publish_fun) do
+    publish_fun.(Messages.meta_scene_state_topic(), MetaScene.ready_option(), retain: true)
   end
 
   def publish_area_select_payloads(publish_fun, %Area{} = area, config)

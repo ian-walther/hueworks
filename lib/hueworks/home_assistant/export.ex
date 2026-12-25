@@ -250,6 +250,10 @@ defmodule Hueworks.HomeAssistant.Export do
     {:noreply, handle_sync(state, {:refresh_bridge, bridge_id})}
   end
 
+  def handle_info(:meta_scenes_changed, state) do
+    {:noreply, handle_sync(state, :meta_scenes_changed)}
+  end
+
   def handle_info({:active_scene_updated, area_id, _scene_id}, state) when is_integer(area_id) do
     {:noreply, handle_sync(state, {:refresh_area_select, area_id})}
   end

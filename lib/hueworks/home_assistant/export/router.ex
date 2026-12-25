@@ -9,6 +9,16 @@ defmodule Hueworks.HomeAssistant.Export.Router do
   alias Hueworks.HomeAssistant.Export.Router.SettingCommands
   alias Hueworks.HomeAssistant.Export.ServerState
 
+  @meta_scene_command String.split(Messages.meta_scene_command_topic(), "/")
+
+  def dispatch(@meta_scene_command, payload, %ServerState{config: config}, publish_fun) do
+    if Config.area_selects_enabled?(config) do
+      SceneCommands.handle_meta_scene_command(Config.normalize_payload(payload), publish_fun)
+    else
+      :ok
+    end
+  end
+
   def dispatch(topic_levels, payload, %ServerState{} = state, publish_fun)
       when is_list(topic_levels) and is_function(publish_fun, 3) do
     case Messages.command_setting_field(topic_levels) do

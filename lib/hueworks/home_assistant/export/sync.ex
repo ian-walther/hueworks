@@ -1,16 +1,16 @@
 defmodule Hueworks.HomeAssistant.Export.Sync do
   @moduledoc false
 
-  alias Hueworks.HomeAssistant.Export.Entities
-  alias Hueworks.HomeAssistant.Export.Messages
+  alias Hueworks.HomeAssistant.Export.{Config, Entities, Messages, Publisher}
   alias Hueworks.HomeAssistant.Export.Sync.Entities, as: EntitySync
   alias Hueworks.HomeAssistant.Export.Sync.PresenceInputs, as: PresenceInputSync
   alias Hueworks.HomeAssistant.Export.Sync.Areas, as: AreaSync
   alias Hueworks.HomeAssistant.Export.Sync.Scenes, as: SceneSync
   alias Hueworks.HomeAssistant.Export.Sync.Settings, as: SettingSync
+  alias Hueworks.MetaScenes
 
   @doc """
-  Deletes any retained message on every scene, Area selector, Presence Input, light, and
+  Deletes any retained message on every scene, selector, Presence Input, light, and
   group command topic (both the light and the switch form), so a subscription made after
   this has nothing to replay. A retained message is never a command.
   """
@@ -18,6 +18,7 @@ defmodule Hueworks.HomeAssistant.Export.Sync do
     ids = Entities.command_target_ids()
 
     [
+      Messages.meta_scene_command_topic(),
       Enum.map(ids.scenes, &Messages.command_topic/1),
       Enum.map(ids.areas, &Messages.area_select_command_topic/1),
       Enum.map(ids.presence_inputs, &Messages.presence_input_command_topic/1),
@@ -37,6 +38,7 @@ defmodule Hueworks.HomeAssistant.Export.Sync do
   def publish_all_entities(publish_fun, config) when is_function(publish_fun, 3) do
     :ok = SceneSync.publish_all(publish_fun, config)
     :ok = AreaSync.publish_all_selects(publish_fun, config)
+    :ok = publish_meta_scene_select(publish_fun, config)
     :ok = PresenceInputSync.publish_all(publish_fun, config)
     :ok = EntitySync.publish_matching(publish_fun, config, [])
 
@@ -65,6 +67,14 @@ defmodule Hueworks.HomeAssistant.Export.Sync do
   def unpublish_scene(publish_fun, scene_id, config)
       when is_function(publish_fun, 3) and is_integer(scene_id) do
     SceneSync.unpublish_one(publish_fun, scene_id, config)
+  end
+
+  def publish_meta_scene_select(publish_fun, config) do
+    if Config.export_enabled?(config) and Config.area_selects_enabled?(config) do
+      Publisher.publish_meta_scene_select(publish_fun, MetaScenes.names(), config)
+    else
+      :ok
+    end
   end
 
   def publish_area_select(publish_fun, area_id, config)
@@ -118,8 +128,9 @@ defmodule Hueworks.HomeAssistant.Export.Sync do
     SceneSync.unpublish_all(publish_fun, config)
   end
 
-  def unpublish_all_area_selects(publish_fun, config) when is_function(publish_fun, 3) do
-    AreaSync.unpublish_all_selects(publish_fun, config)
+  def unpublish_all_selects(publish_fun, config) when is_function(publish_fun, 3) do
+    :ok = AreaSync.unpublish_all_selects(publish_fun, config)
+    Publisher.publish_meta_scene_select(publish_fun, [], config)
   end
 
   def unpublish_all_presence_inputs(publish_fun, config) when is_function(publish_fun, 3) do

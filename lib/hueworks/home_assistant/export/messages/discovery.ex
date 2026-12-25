@@ -5,7 +5,7 @@ defmodule Hueworks.HomeAssistant.Export.Messages.Discovery do
   alias Hueworks.HomeAssistant.Export.Messages.State
   alias Hueworks.HomeAssistant.Export.Messages.Topics
   alias Hueworks.PublishedIdentity
-  alias Hueworks.Schemas.{Group, Light, PresenceInput, Area, Scene}
+  alias Hueworks.Schemas.{Area, Group, Light, MetaScene, PresenceInput, Scene}
   alias Hueworks.Util
 
   # An empty string is honest for an optional bound; 00:00 is a real time.
@@ -69,6 +69,22 @@ defmodule Hueworks.HomeAssistant.Export.Messages.Discovery do
         "manufacturer" => "HueWorks",
         "model" => "Area Scenes"
       }
+    }
+    |> Util.put_unless_nil("configuration_url", configuration_url(config))
+  end
+
+  def meta_scene_discovery_payload(names, config) do
+    %{
+      "platform" => "select",
+      "name" => "Meta Scene",
+      "unique_id" => "hueworks_meta_scene",
+      "default_entity_id" => "select.hueworks_meta_scene",
+      "command_topic" => Topics.meta_scene_command_topic(),
+      "state_topic" => Topics.meta_scene_state_topic(),
+      "options" => [MetaScene.ready_option() | names],
+      "retain" => false,
+      "availability_topic" => Topics.availability_topic(),
+      "device" => global_device()
     }
     |> Util.put_unless_nil("configuration_url", configuration_url(config))
   end
@@ -206,14 +222,18 @@ defmodule Hueworks.HomeAssistant.Export.Messages.Discovery do
       "availability_topic" => Topics.availability_topic(),
       "payload_available" => "online",
       "payload_not_available" => "offline",
-      "device" => %{
-        "identifiers" => ["hueworks_global_settings"],
-        "name" => "HueWorks",
-        "manufacturer" => "HueWorks",
-        "model" => "Global Settings"
-      }
+      "device" => global_device()
     }
     |> Util.put_unless_nil("configuration_url", configuration_url(config))
+  end
+
+  defp global_device do
+    %{
+      "identifiers" => ["hueworks_global_settings"],
+      "name" => "HueWorks",
+      "manufacturer" => "HueWorks",
+      "model" => "Global Settings"
+    }
   end
 
   def area_scene_options(scenes) when is_list(scenes), do: State.area_scene_options(scenes)

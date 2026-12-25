@@ -28,6 +28,11 @@ defmodule Hueworks.HomeAssistant.Export.Lifecycle.SyncDispatch do
     state
   end
 
+  def handle_cast(:meta_scenes_changed, %ServerState{} = state, publish_fun) do
+    if state.connected?, do: Sync.publish_meta_scene_select(publish_fun, state.config)
+    state
+  end
+
   def handle_cast({:refresh_area_select, area_id}, %ServerState{} = state, publish_fun)
       when is_function(publish_fun, 3) do
     :ok = Sync.publish_area_select(publish_fun, area_id, state.config)

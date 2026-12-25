@@ -45,6 +45,8 @@ It imports devices from Hue, Caseta, Home Assistant, and Zigbee2MQTT, links them
   - Home Assistant scene mapping
 - `/config/integrations`
   - Home Assistant MQTT export, HomeKit, and local AI API
+- `/config/meta-scenes`
+  - named shortcuts that select scenes across multiple Areas from Home Assistant
 - `/config/warm-profiles`
   - reusable extended-warm color curves for Home Assistant and Zigbee2MQTT lights
 - `/control`
@@ -352,7 +354,9 @@ HomeKit runtime:
 
 Home Assistant MQTT export:
 
-- Scenes, area scene selectors, lights, groups, and Presence Inputs are published through Home Assistant MQTT discovery when Home Assistant export is enabled.
+- Scenes, scene selectors, lights, groups, and Presence Inputs are published through Home Assistant MQTT discovery when Home Assistant export is enabled.
+- **Export Scene Selectors** publishes the per-Area selectors and, once you create a meta scene in Config, one **Meta Scene** selector. In Home Assistant, use `select.select_option` on `select.hueworks_meta_scene` with the shortcut's exact name. For direct MQTT, send that name without retaining it to `hueworks/ha_export/meta_scene/set`. The selector returns to `Ready` after use; it does not track a house mode.
+- A meta scene skips Areas set to **None** and scenes already active, preserving manual overrides. Each changed Area uses its scene's normal activation transition. Renaming an Area scene keeps its assignment; deleting it resets that choice to **None**. Renaming the meta scene itself requires updating automations that send its name.
 - Commands are applied only for what is exported in that form: scene commands need scene export, selector commands need selector export, and a light or group command needs light export, an enabled row, and the row's export mode (`switch` or `light`) to match the command topic.
 - A scene can use the scene editor's **Activation transition** setting: `Default` follows the global manual timing, while `Custom` applies an unscaled fade whenever that scene is explicitly activated. The setting does not affect later circadian adjustments or presence changes.
 - For an automation that needs a one-shot scene fade, publish JSON directly to the discovered command topic instead of using Home Assistant's normal scene/select service. Direct-scene example: `{"transition_ms":30000}`. Area-select example: `{"option":"Evening Auto","transition_ms":30000}`. A `transition_ms` above 86400000 (24 hours) is ignored. Plain `ON` scene commands and plain area-select options remain supported. Publish these commands without the retain flag: HueWorks deletes any retained message on its command topics each time it connects, and never applies one.

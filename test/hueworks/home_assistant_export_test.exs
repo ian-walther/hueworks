@@ -8,12 +8,14 @@ defmodule Hueworks.HomeAssistant.ExportTest do
   alias Hueworks.Areas
   alias Hueworks.Control.DesiredState
   alias Hueworks.Control.State
+  alias Hueworks.ExportHarness
   alias Hueworks.Groups
   alias Hueworks.HomeAssistant.Export.Config
   alias Hueworks.HomeAssistant.Export
   alias Hueworks.HomeAssistant.Export.ServerState
   alias Hueworks.HomeAssistant.Export.Messages
   alias Hueworks.HomeAssistant.Export.Messages.{CommandTarget, AreaSceneOption}
+  alias Hueworks.MetaScenes
   alias Hueworks.PresenceInputs
   alias Hueworks.Repo
   alias Hueworks.Scenes
@@ -471,6 +473,121 @@ defmodule Hueworks.HomeAssistant.ExportTest do
     _ = :sys.get_state(Export)
 
     assert ActiveScenes.get_for_area(area.id).scene_id == current.id
+  end
+
+  @meta_command "hueworks/ha_export/meta_scene/set"
+  @meta_state "hueworks/ha_export/meta_scene/state"
+  @meta_discovery "homeassistant/select/hueworks_meta_scene/config"
+
+  test "the global selector follows meta scene CRUD and disappears with the last shortcut" do
+    connect_export(%{ha_export_area_selects_enabled: true})
+    {:ok, night} = MetaScenes.create("Night", %{})
+    assert_meta_options(["Ready", "Night"])
+    {:ok, _} = MetaScenes.create("Evening", %{})
+    assert_meta_options(["Ready", "Evening", "Night"])
+
+    {:ok, renamed} = MetaScenes.update(night, "Bedtime", %{})
+    assert_meta_options(["Ready", "Bedtime", "Evening"])
+    {:ok, _} = MetaScenes.delete(renamed)
+    assert_meta_options(["Ready", "Evening"])
+    [last] = MetaScenes.list()
+    {:ok, _} = MetaScenes.delete(last)
+    assert {_, _, ""} = assert_publish(@meta_discovery)
+    assert {_, _, ""} = assert_publish(@meta_state)
+  end
+
+  test "selecting a shortcut switches Areas once, resets to Ready and can be repeated" do
+    area = Repo.insert!(%Area{name: "Office"})
+    scene = Repo.insert!(%Scene{name: "Dim", area_id: area.id})
+    {:ok, _} = MetaScenes.create("Evening", %{area.id => scene.id})
+
+    put_export_settings(%{
+      ha_export_area_selects_enabled: true,
+      ha_export_mqtt_host: "mqtt.invalid"
+    })
+
+    Export.reload()
+    ExportHarness.report_connected()
+    assert @meta_command in Config.command_topic_filters()
+    assert {_, _, ""} = assert_publish(@meta_command)
+    assert_meta_options(["Ready", "Evening"])
+    levels = String.split(@meta_command, "/")
+
+    for payload <- ["Ready", "Nonexistent"] do
+      ExportHarness.deliver_message(levels, payload)
+      :sys.get_state(Export)
+      assert ActiveScenes.get_for_area(area.id) == nil
+    end
+
+    for _ <- 1..2 do
+      drain_published_messages()
+      ExportHarness.deliver_message(levels, "Evening")
+      assert {_, _, "Ready"} = assert_publish(@meta_state)
+      assert ActiveScenes.get_for_area(area.id).scene_id == scene.id
+      assert {_, _, "Dim"} = assert_publish("hueworks/ha_export/areas/#{area.id}/scene/state")
+      ActiveScenes.clear_for_area(area.id)
+    end
+
+    ExportHarness.report_disconnected()
+    ExportHarness.report_connected()
+    assert_meta_options(["Ready", "Evening"])
+    ExportHarness.deliver_message(levels, "Evening")
+    %{subscription_ref: ref} = :sys.get_state(Export)
+    assert ActiveScenes.get_for_area(area.id) == nil
+    send(Export, {{Tortoise, Export.client_id()}, ref, :ok})
+    ExportHarness.deliver_message(levels, "Evening")
+    assert {_, _, "Ready"} = assert_publish(@meta_state)
+    assert ActiveScenes.get_for_area(area.id).scene_id == scene.id
+  end
+
+  test "discovery prefix changes and disabling selectors clean up the global selector" do
+    area = Repo.insert!(%Area{name: "Office"})
+    scene = Repo.insert!(%Scene{name: "Dim", area_id: area.id})
+    {:ok, _} = MetaScenes.create("Evening", %{area.id => scene.id})
+    connect_export(%{ha_export_area_selects_enabled: true})
+
+    put_export_settings(%{
+      ha_export_area_selects_enabled: true,
+      ha_export_mqtt_host: "mqtt.invalid",
+      ha_export_discovery_prefix: "new"
+    })
+
+    Export.reload()
+    assert {_, _, ""} = assert_publish(@meta_discovery)
+    ExportHarness.report_connected()
+    assert {_, _, config} = assert_publish("new/select/hueworks_meta_scene/config")
+    assert Jason.decode!(config)["options"] == ["Ready", "Evening"]
+
+    put_export_settings(%{
+      ha_export_scenes_enabled: true,
+      ha_export_mqtt_host: "mqtt.invalid",
+      ha_export_discovery_prefix: "new"
+    })
+
+    Export.reload()
+    assert {_, _, ""} = assert_publish("new/select/hueworks_meta_scene/config")
+    assert {_, _, ""} = assert_publish(@meta_state)
+    ExportHarness.report_connected()
+    ExportHarness.deliver_message(String.split(@meta_command, "/"), "Evening")
+    refute @meta_state in published_topics()
+    assert ActiveScenes.get_for_area(area.id) == nil
+  end
+
+  defp assert_meta_options(expected) do
+    {_, _, json} =
+      assert_publish(@meta_discovery, fn json ->
+        json != "" and Jason.decode!(json)["options"] == expected
+      end)
+
+    assert %{
+             "command_topic" => @meta_command,
+             "state_topic" => @meta_state,
+             "unique_id" => "hueworks_meta_scene",
+             "default_entity_id" => "select.hueworks_meta_scene",
+             "retain" => false
+           } = Jason.decode!(json)
+
+    assert {_, _, "Ready"} = assert_publish(@meta_state)
   end
 
   test "area select command activates the matching HueWorks scene" do

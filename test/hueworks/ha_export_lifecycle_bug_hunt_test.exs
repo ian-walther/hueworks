@@ -429,9 +429,11 @@ defmodule Hueworks.HomeAssistant.ExportLifecycleBugHuntTest do
 
     before_subscribe = packets_until_subscribe([])
 
-    assert Enum.any?(before_subscribe, fn packet ->
-             match?(%Package.Publish{topic: ^command_topic, payload: nil, retain: true}, packet)
-           end)
+    for topic <- [command_topic, "hueworks/ha_export/meta_scene/set"] do
+      assert Enum.any?(before_subscribe, fn packet ->
+               match?(%Package.Publish{topic: ^topic, payload: nil, retain: true}, packet)
+             end)
+    end
   end
 
   defp packets_until_subscribe(acc) do

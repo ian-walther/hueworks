@@ -37,6 +37,7 @@ defmodule HueworksWeb.Router do
     live("/config/general", GeneralConfigLive, :index)
     live("/config/bridges", BridgesConfigLive, :index)
     live("/config/light-states", LightStatesConfigLive, :index)
+    live("/config/meta-scenes", MetaScenesConfigLive, :index)
     live("/config/integrations", IntegrationsConfigLive, :index)
     live("/config/light-states/new/manual", LightStateEditorLive, :new_manual)
     live("/config/light-states/new/circadian", LightStateEditorLive, :new_circadian)

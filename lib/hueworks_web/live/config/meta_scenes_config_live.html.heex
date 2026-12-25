@@ -1,0 +1,126 @@
+<HueworksWeb.ConfigComponents.page
+  active={:meta_scenes}
+  title="Meta Scenes"
+  subtitle="Apply scenes across several Areas with one selection in Home Assistant."
+  breadcrumbs={[%{label: "Config", to: "/config"}, %{label: "Meta Scenes"}]}
+  flash={@flash}
+>
+  <:actions>
+    <button
+      type="button"
+      class="hw-button hw-button-primary"
+      id="new-meta-scene"
+      phx-click={JS.push_focus() |> JS.push("new")}
+    >
+      New Meta Scene
+    </button>
+  </:actions>
+
+  <section class="hw-panel">
+    <div class="hw-panel-header">
+      <div>
+        <p class="hw-eyebrow">Home Assistant</p>
+        <h2>Scene shortcuts</h2>
+      </div>
+      <span class="hw-count"><%= length(@meta_scenes) %></span>
+    </div>
+
+    <div :if={@meta_scenes == []} class="hw-empty-state">
+      <h3>No meta scenes yet</h3>
+      <p>Try creating a Bedtime shortcut that dims the hallway and turns off the kitchen.</p>
+    </div>
+
+    <div class="hw-data-list">
+      <div :for={meta_scene <- @meta_scenes} id={"meta-scene-#{meta_scene.id}"} class="hw-data-row">
+        <div class="hw-data-row-main">
+          <strong><%= meta_scene.name %></strong>
+          <span class="hw-meta">
+            <% count = length(meta_scene.selections) %>
+            <%= count %> <%= if count == 1, do: "Area", else: "Areas" %> configured
+          </span>
+        </div>
+        <div class="hw-data-row-actions">
+          <button
+            type="button"
+            class="hw-button hw-button-small"
+            phx-click={JS.push_focus() |> JS.push("edit")}
+            phx-value-id={meta_scene.id}
+          >
+            Edit
+          </button>
+          <button
+            type="button"
+            class="hw-button hw-button-small hw-delete-button"
+            phx-click="delete"
+            phx-value-id={meta_scene.id}
+            data-confirm={"Delete #{meta_scene.name}? The individual Area scenes will remain."}
+          >
+            Delete
+          </button>
+        </div>
+      </div>
+    </div>
+    <p class="hw-muted">
+      Enable <strong>Export Scene Selectors</strong> in
+      <a class="hw-link-button" href="/config/integrations">Integrations</a> to use these shortcuts.
+      The selector returns to Ready after each use.
+    </p>
+  </section>
+</HueworksWeb.ConfigComponents.page>
+
+<div :if={@editing} class="hw-modal-backdrop">
+  <.focus_wrap
+    id="meta-scene-modal"
+    class="hw-modal hw-modal-wide hw-modal-scrollable"
+    role="dialog"
+    aria-modal="true"
+    aria-labelledby="meta-scene-title"
+    phx-window-keydown="close"
+    phx-key="escape"
+    phx-click-away="close"
+    phx-remove={JS.pop_focus()}
+  >
+    <div class="hw-modal-header">
+      <h3 id="meta-scene-title"><%= if @editing.id, do: "Edit Meta Scene", else: "New Meta Scene" %></h3>
+      <button type="button" class="hw-modal-close" phx-click="close" aria-label="Close">
+        &times;
+      </button>
+    </div>
+    <form id="meta-scene-form" phx-submit="save">
+      <div class="hw-form hw-modal-body">
+        <label class="hw-field-label" for="meta-scene-name">Name</label>
+        <input
+          id="meta-scene-name"
+          name="name"
+          type="text"
+          value={@name}
+          maxlength={Name.max_length()}
+          class="hw-field-input"
+          required
+          autocomplete="off"
+          phx-mounted={JS.focus()}
+        />
+        <p class="hw-field-help">
+          Choose a scene for each Area or leave it at None to skip it.
+          Scenes that are already active keep their manual overrides.
+        </p>
+        <div class="hw-form-grid">
+          <div :for={area <- @areas} class="hw-field-group">
+            <label class="hw-field-label" for={"meta-area-#{area.id}"}><%= Util.display_name(area) %></label>
+            <select id={"meta-area-#{area.id}"} name={"areas[#{area.id}]"} class="hw-field-select">
+              <option value="" selected={is_nil(@choices[area.id])}>None</option>
+              <option :for={scene <- area.scenes} value={scene.id} selected={@choices[area.id] == scene.id}>
+                <%= Util.display_name(scene) %>
+              </option>
+            </select>
+          </div>
+        </div>
+      </div>
+      <p :if={@error} role="alert" class="hw-callout hw-callout-danger"><%= @error %></p>
+      <div class="hw-form-actions">
+        <button type="button" class="hw-button" phx-click="close">Cancel</button>
+        <button type="submit" class="hw-button hw-button-primary" phx-disable-with="Saving...">Save</button>
+      </div>
+    </form>
+  </.focus_wrap>
+</div>

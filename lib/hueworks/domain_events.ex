@@ -19,6 +19,7 @@ defmodule Hueworks.DomainEvents do
 
   def scene_saved(%Scene{} = scene), do: broadcast({:scene_saved, scene})
   def scene_deleted(%Scene{} = scene), do: broadcast({:scene_deleted, scene})
+  def meta_scenes_changed, do: broadcast(:meta_scenes_changed)
 
   def presence_input_changed(%PresenceInput{} = input),
     do: broadcast({:presence_input_changed, input})

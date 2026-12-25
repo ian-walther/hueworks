@@ -2,6 +2,7 @@ defmodule Hueworks.HomeAssistant.Export.Config do
   @moduledoc false
 
   alias Hueworks.AppSettings
+  alias Hueworks.HomeAssistant.Export.Messages.Topics
 
   @default_port 1883
   @default_discovery_prefix "homeassistant"
@@ -77,6 +78,7 @@ defmodule Hueworks.HomeAssistant.Export.Config do
     [
       "#{topic_prefix}/scenes/+/set",
       "#{topic_prefix}/areas/+/scene/set",
+      Topics.meta_scene_command_topic(topic_prefix),
       "#{topic_prefix}/lights/+/switch/set",
       "#{topic_prefix}/lights/+/light/set",
       "#{topic_prefix}/groups/+/switch/set",
